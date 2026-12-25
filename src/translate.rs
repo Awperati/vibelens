@@ -16,6 +16,8 @@ pub const AT_ONCE: usize = 600;
 
 const SEGMENTS_PER_QUESTION: usize = 16;
 const CODE_PER_QUESTION: usize = 6_000;
+/// Files up to this size are always shown whole, because a line's meaning often depends on code far away.
+const SHOWN_WHOLE: usize = 12_000;
 
 /// One segment as the AI and the screen know it.
 #[derive(Clone, Debug)]
@@ -135,9 +137,12 @@ pub fn question(file: &str, source: &str, language: &str, reading: &Reading, ite
     let chosen: Vec<&Item> = batch.items.iter().map(|i| &items[*i]).collect();
     let first = chosen.iter().map(|i| i.start).min().unwrap_or(1);
     let last = chosen.iter().map(|i| if i.steps > 0 { i.start } else { i.end }).max().unwrap_or(1);
-    // A little context around the part in question.
-    let from = first.saturating_sub(8).max(1);
-    let to = (last + 8).min(lines.len());
+    // A long file only gets a little context around the part in question.
+    let (from, to) = if source.len() <= SHOWN_WHOLE {
+        (1, lines.len())
+    } else {
+        (first.saturating_sub(8).max(1), (last + 8).min(lines.len()))
+    };
     let mut code = String::new();
     for n in from..=to {
         let line: String = lines.get(n - 1).unwrap_or(&"").chars().take(400).collect();
@@ -177,6 +182,9 @@ How to write each "say":
 - Keep the numbers and texts that matter, and say what they mean: "Jumps up with a strength of 400", "Loses one life".
 - Say names the way people would: `player_speed` is "the player's speed".
 - For a condition such as `if`, start with the {language} word for "If" and say only when it applies, as in "If the player is in the air:". Leave out what happens then, because the steps inside have their own sentences.
+- Before you write a condition down, work out exactly when the steps inside it run, above all with "not", "or" and "less than". The sentence must be true in every one of those cases and in no other.
+- If a check also does something, such as using up an item, say that too.
+- If something only happens sometimes or has a fallback, do not make it sound certain.
 - A wait holds back only the steps after it. The rest of the game goes on.
 - For a block with steps inside, say what the whole block achieves.
 - Be accurate. If you cannot tell what something is for, say what it plainly does. Never invent a purpose.

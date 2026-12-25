@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2=".7" y2="1"><stop offset="0" stop-color="#6F8CFF"/><stop offset="1" stop-color="#3350D8"/></linearGradient>
+    <radialGradient id="glass" cx=".35" cy=".25" r=".95"><stop offset="0" stop-color="#7389D6"/><stop offset=".55" stop-color="#354AA4"/><stop offset="1" stop-color="#1D2660"/></radialGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2=".8" y2="1"><stop offset="0" stop-color="#FFF"/><stop offset="1" stop-color="#C3D0FF"/></linearGradient>
+    <linearGradient id="code" gradientUnits="userSpaceOnUse" x1="0" y1="154" x2="0" y2="298"><stop offset="0" stop-color="#5CFF8F"/><stop offset="1" stop-color="#1FE36A"/></linearGradient>
+    <linearGradient id="grip" gradientUnits="userSpaceOnUse" x1="340" y1="340" x2="420" y2="420"><stop offset="0" stop-color="#22252E"/><stop offset="1" stop-color="#000"/></linearGradient>
+  </defs>
+  <path d="M256 0C452 0 512 60 512 256S452 512 256 512 0 452 0 256 60 0 256 0Z" fill="url(#tile)"/>
+  <path d="M330 330L424 424" fill="none" stroke="url(#grip)" stroke-width="72" stroke-linecap="round"/>
+  <circle cx="216" cy="216" r="160" fill="url(#glass)" stroke="#FFF" stroke-width="40"/>
+  <path d="M196 138C158 138 166 170 166 190C166 206 160 212 146 216C160 220 166 226 166 242C166 262 158 294 196 294" fill="none" stroke="#1FE36A" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M248 178H292M248 254H280" fill="none" stroke="#FFF" stroke-width="40" stroke-linecap="round"/>
+</svg>

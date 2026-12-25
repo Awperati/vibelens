@@ -1,10 +1,10 @@
 //! The column of flags beside a file, like comments beside a document.
 
-use super::reading::{dedent, flag_mark};
+use super::reading::flag_mark;
 use super::{App, News, theme};
-use crate::reader;
-use crate::store::{Flag, Message, Status, broken};
-use crate::translate;
+use crate::lang::Lang;
+use crate::store::{Flag, Status, dedent};
+use crate::work;
 use eframe::egui::{self, RichText, Sense, Ui, vec2};
 
 enum Act {
@@ -171,39 +171,16 @@ impl App {
 
     /// The marked part before and after a suggestion, in plain words.
     fn compare(&mut self, ui: &mut Ui, f: &Flag, source: &str) {
-        let Some(lang) = self.doc().and_then(|d| d.lang) else { return };
-        let (Some(at), Some(p)) = (f.locate(source), &self.project) else { return };
-        let Some(after) = p.with_proposal(f, source) else { return };
-        let new_end = after.len() - (source.len() - at.end);
+        let Some(c) = self.project.as_ref().and_then(|p| work::compare(p, f, source, self.book())) else { return };
         let colors = theme::colors(ui);
-        let book = self.book();
-        let say = |text: &str, part: std::ops::Range<usize>| -> Vec<(usize, Vec<crate::words::Span>)> {
-            let reading = reader::read(text, lang);
-            let inside: Vec<_> = reading
-                .flat()
-                .into_iter()
-                .filter(|(_, s)| s.bytes.start >= part.start && s.bytes.end <= part.end && !s.bytes.is_empty())
-                .map(|(d, s)| (d, book.say(&s.phrase)))
-                .collect();
-            let least = inside.iter().map(|x| x.0).min().unwrap_or(0);
-            inside.into_iter().map(|(d, s)| (d - least, s)).collect()
-        };
-        let before = say(source, at.clone());
-        let later = say(&after, at.start..new_end);
-        for (key, mine, other) in [("ui_now", &before, &later), ("ui_after", &later, &before)] {
+        for (key, rows) in [("ui_now", &c.before), ("ui_after", &c.after)] {
             ui.add_space(4.0);
             theme::title(ui, self.t(key), 13.0);
-            let mut skipped = false;
-            for (depth, spans) in mine {
-                // Only what differs needs reading. The rest is one "…".
-                if mine.len() > 3 && other.iter().any(|(_, o)| o == spans) {
-                    if !skipped {
-                        ui.label(RichText::new("…").color(colors.muted));
-                    }
-                    skipped = true;
+            for row in rows {
+                let Some((depth, spans)) = row else {
+                    ui.label(RichText::new("…").color(colors.muted));
                     continue;
-                }
-                skipped = false;
+                };
                 ui.horizontal_top(|ui| {
                     ui.add_space(*depth as f32 * 12.0);
                     let job = theme::sentence(ui, spans, egui::FontId::proportional(14.0));
@@ -211,7 +188,7 @@ impl App {
                 });
             }
         }
-        if broken(&after, lang) > broken(source, lang) {
+        if c.broken {
             ui.add(egui::Label::new(RichText::new(self.t("ui_change_broken")).color(colors.flag)).wrap());
         }
         let shown = self.preview_code.contains(&f.id);
@@ -223,7 +200,8 @@ impl App {
         if shown {
             egui::Frame::new().fill(colors.panel).corner_radius(6).inner_margin(8).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let job = theme::code(ui, &dedent(&after[at.start..new_end]), Some(lang), None, 12.5);
+                let lang = Lang::from_path(f.file.as_ref());
+                let job = theme::code(ui, &dedent(&c.code), lang, None, 12.5);
                 ui.add(egui::Label::new(job).wrap().selectable(true));
             });
         }
@@ -274,26 +252,11 @@ impl App {
                 });
                 let (Some(ai), Some(p), Some(doc)) = (self.ai(), self.project.clone(), self.doc()) else { return };
                 let asked = Flag { prompt: typed, ..f.clone() };
-                let question = translate::change_question(&asked, &doc.text, &self.settings.prefs().language_name());
+                let source = doc.text.clone();
+                let language = self.settings.prefs().language_name();
                 self.background(ctx, move || {
-                    let answer = ai.ask(&question).and_then(|r| translate::change_answer(&r));
-                    let failed = answer.as_ref().err().cloned();
-                    let saved = p.edit_flag(asked.id, |x| {
-                        // It may have been reopened or finished while the AI was thinking.
-                        if x.status != Status::Working {
-                            return Ok(());
-                        }
-                        match answer {
-                            Ok(c) => {
-                                x.messages.push(Message { from: ai.name(), text: c.reply });
-                                x.status = if c.code.is_some() { Status::Proposed } else { Status::Answered };
-                                x.proposal = c.code;
-                            }
-                            Err(_) => x.status = Status::Draft,
-                        }
-                        Ok(())
-                    });
-                    News::Changed(asked.id, failed.map_or(saved.map(drop), Err))
+                    let result = work::answer_flag(&p, &asked, &source, &ai, &language);
+                    News::Changed(asked.id, result)
                 });
             }
             Act::Accept => {
@@ -307,23 +270,9 @@ impl App {
                     self.docs[at].text = before;
                     return;
                 }
-                self.edit_flag(f.id, |x| {
-                    x.end = x.start + code.matches('\n').count();
-                    x.code = code;
-                    x.proposal = None;
-                    x.status = Status::Done;
-                });
+                self.edit_flag(f.id, |x| x.finish_with(code));
             }
-            Act::Reject | Act::Reopen => self.edit_flag(f.id, |x| {
-                x.proposal = None;
-                x.status = Status::Draft;
-                // What was asked before stays readable above the new request.
-                if !x.prompt.is_empty() {
-                    let at = x.messages.len().saturating_sub(1);
-                    let old = Message { from: "you".into(), text: std::mem::take(&mut x.prompt) };
-                    if x.messages.is_empty() { x.messages.push(old) } else { x.messages.insert(at, old) }
-                }
-            }),
+            Act::Reject | Act::Reopen => self.edit_flag(f.id, Flag::reopen),
             Act::Done => self.edit_flag(f.id, |x| x.status = Status::Done),
         }
     }

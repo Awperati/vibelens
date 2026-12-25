@@ -28,29 +28,29 @@ const fn hex(c: u32) -> Color32 {
 }
 
 const LIGHT: Palette = Palette {
-    back: hex(0xF3F6F5),
+    back: hex(0xF4F5F8),
     page: hex(0xFFFFFF),
-    panel: hex(0xE9EEEC),
-    ink: hex(0x18211F),
-    muted: hex(0x566461),
-    line: hex(0xD3DBD8),
-    accent: hex(0x0B6A5F),
+    panel: hex(0xE9ECF2),
+    ink: hex(0x191D29),
+    muted: hex(0x59617A),
+    line: hex(0xD4D9E4),
+    accent: hex(0x2B50C8),
     on_accent: hex(0xFFFFFF),
     flag: hex(0xBC3A22),
-    picked: hex(0xDDF0EB),
+    picked: hex(0xE1E8FF),
 };
 
 const DARK: Palette = Palette {
-    back: hex(0x141918),
-    page: hex(0x1B2220),
-    panel: hex(0x101413),
-    ink: hex(0xE7ECEA),
-    muted: hex(0x9BABA6),
-    line: hex(0x2E3936),
-    accent: hex(0x6FD0C0),
-    on_accent: hex(0x0C1F1B),
+    back: hex(0x141720),
+    page: hex(0x1B1F2B),
+    panel: hex(0x0F1118),
+    ink: hex(0xE8EAF1),
+    muted: hex(0x9EA6BA),
+    line: hex(0x2E3445),
+    accent: hex(0x93B0FF),
+    on_accent: hex(0x0D1533),
     flag: hex(0xFF8E73),
-    picked: hex(0x22403A),
+    picked: hex(0x263156),
 };
 
 pub fn colors(ui: &Ui) -> Palette {
@@ -61,13 +61,13 @@ impl Palette {
     pub fn kind(&self, dark: bool, kind: Kind) -> Color32 {
         let (light, night) = match kind {
             Kind::Event => (0x7A45B5, 0xC5A2F2),
-            Kind::Recipe => (0x0B6A5F, 0x6FD0C0),
+            Kind::Recipe => (0x2B50C8, 0x93B0FF),
             Kind::Blueprint | Kind::Setup => (0x4A5B66, 0xA9BBC7),
             Kind::Decision => (0x98590A, 0xEDB55F),
-            Kind::Repeat => (0x2463A8, 0x86B8F0),
-            Kind::Change | Kind::Memory => (0x3C7430, 0x9CD08C),
-            Kind::Do => (0x2F6E86, 0x8CC8DD),
-            Kind::Finish | Kind::Note => (0x6A7672, 0x9BABA6),
+            Kind::Repeat => (0xA23A7A, 0xF09AC8),
+            Kind::Change | Kind::Memory => (0x1B7396, 0x7CC4E4),
+            Kind::Do => (0x5A5F9E, 0xAAB0EC),
+            Kind::Finish | Kind::Note => (0x656D80, 0x9EA6BA),
             Kind::Safety | Kind::Unknown => (0xBC3A22, 0xFF8E73),
         };
         hex(if dark { night } else { light })

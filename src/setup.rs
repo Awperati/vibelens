@@ -148,8 +148,13 @@ Ask before you install anything. You are done when \"{me}\" setup check says it 
     )
 }
 
+/// Where VibeLens is. An AppImage runs from a folder that disappears, so the file itself counts.
 pub fn program() -> PathBuf {
-    std::env::current_exe().unwrap_or_else(|_| "vibelens".into())
+    let me = std::env::current_exe().unwrap_or_else(|_| "vibelens".into());
+    match (std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR")) {
+        (Some(image), Some(inside)) if me.starts_with(&inside) => image.into(),
+        _ => me,
+    }
 }
 
 /// The helpers that can run commands, and are on this computer.

@@ -1,17 +1,20 @@
 //! The window.
 
 mod flags;
+mod link;
 mod reading;
 mod start;
 mod theme;
 
 use crate::ai::Ai;
 use crate::lang::Lang;
+use crate::phone::{Host, Phone};
 use crate::reader::{self, Reading};
 use crate::settings::{self, Account, Settings};
 use crate::store::{Flag, Project, Status, Words};
 use crate::translate::{self, Batch, Item};
 use crate::words::{Phrasebook, Span};
+use crate::work::{self, Tongue};
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -20,8 +23,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
-/// Questions sent to the AI at the same time.
-const AT_A_TIME: usize = 3;
+/// Shown in the title bar and the task bar.
+const LOGO: &[u8] = include_bytes!("../../assets/logo/vibelens-256.png");
 const CHECK_DISK: Duration = Duration::from_millis(900);
 const SETTLE: Duration = Duration::from_millis(250);
 
@@ -166,6 +169,9 @@ pub struct App {
     find: String,
     problem: Option<String>,
     connect_open: bool,
+    host: Arc<Host>,
+    phones: Vec<Phone>,
+    phone_open: bool,
     language_open: Option<String>,
     leaving: bool,
     may_leave: bool,
@@ -205,6 +211,12 @@ impl App {
             find: String::new(),
             problem,
             connect_open: false,
+            host: Host::new(vibelens_phone::Reach::Anywhere, {
+                let ctx = ctx.clone();
+                move || ctx.request_repaint()
+            }),
+            phones: Host::phones(),
+            phone_open: false,
             language_open: None,
             leaving: false,
             may_leave: false,
@@ -215,6 +227,9 @@ impl App {
             news,
         };
         app.apply_theme(ctx);
+        if Host::is_on() {
+            app.host.switch_on();
+        }
         let last = prefs.folder.filter(|_| prefs.asked);
         if let Some(f) = folder.or(last) {
             app.open_folder(&f);
@@ -272,6 +287,7 @@ impl App {
         match Project::open(folder) {
             Ok(p) => {
                 self.files = p.files();
+                self.host.set_folder(&p.root);
                 self.project = Some(p);
                 self.docs.clear();
                 self.at = None;
@@ -408,24 +424,15 @@ impl App {
 
     /// Keeps a few questions on their way until nothing is left.
     fn pump(&mut self, ctx: &egui::Context) {
-        while self.work.running < AT_A_TIME {
+        while self.work.running < work::AT_A_TIME {
             let (Some(ai), Some(project)) = (self.ai(), self.project.clone()) else { return };
             let Some(batch) = self.work.left.pop_front() else { return };
             self.work.running += 1;
             let source = self.work.source.clone();
             let (file, language) = (self.work.file.clone(), self.work.language.clone());
-            let language_name = self.settings.prefs().language_name();
+            let tongue = Tongue { code: language.clone(), name: self.settings.prefs().language_name() };
             self.background(ctx, move || {
-                let (text, reading, items) = &*source;
-                let question = translate::question(&file, text, &language_name, reading, items, &batch);
-                let result = ai.ask(&question).and_then(|reply| {
-                    let found = translate::answers(&reply, items, &batch, &ai.name());
-                    if found.is_empty() {
-                        let start: String = reply.trim().chars().take(140).collect();
-                        return Err(format!("“{start}”"));
-                    }
-                    project.save_words(&language, &file, found, |_| true)
-                });
+                let result = work::translate_part(&project, &file, &source, &batch, &ai, &tongue);
                 News::Words { file, language, result }
             });
         }
@@ -501,6 +508,9 @@ impl App {
             return;
         }
         self.checked_disk = Instant::now();
+        if self.phone_open {
+            self.phones = Host::phones();
+        }
         if settings::modified() != self.settings_seen {
             self.settings_seen = settings::modified();
             if let Ok(s) = settings::load() {
@@ -639,6 +649,9 @@ impl App {
                 if ui.button(self.t("ui_connect")).clicked() {
                     self.connect_open = true;
                 }
+                if ui.button(self.t("ui_phone")).clicked() {
+                    self.phone_open = true;
+                }
             });
         });
     }
@@ -748,6 +761,7 @@ impl App {
     }
 
     fn windows(&mut self, ctx: &egui::Context) {
+        self.phone_window(ctx);
         if self.connect_open {
             let program = crate::setup::program().display().to_string();
             let folder = self.project.as_ref().map(|p| p.root.display().to_string()).unwrap_or_default();
@@ -897,6 +911,7 @@ pub fn run(folder: Option<PathBuf>) -> Result<(), String> {
         viewport: egui::ViewportBuilder::default()
             .with_title("VibeLens")
             .with_app_id("vibelens")
+            .with_icon(eframe::icon_data::from_png_bytes(LOGO).unwrap_or_default())
             .with_inner_size([1240.0, 820.0])
             .with_min_inner_size([760.0, 520.0]),
         ..Default::default()

@@ -1,0 +1,98 @@
+# Builds the downloads for a version. Push a tag such as v0.1.0 to start it.
+# The release stays a draft until a person has tried the files and publishes it.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  VIBELENS_GITHUB_CLIENT_ID: ${{ vars.VIBELENS_GITHUB_CLIENT_ID }}
+
+jobs:
+  linux:
+    # The oldest system on offer, so the program also runs on older Linux versions.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: test "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" = "$GITHUB_REF_NAME"
+      - run: cargo build --locked --release
+      - name: Pack
+        run: |
+          curl -fsSLo appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          curl -fsSLo runtime https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          sha256sum -c <<'SUMS'
+          ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool
+          2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  runtime
+          SUMS
+          chmod +x appimagetool
+          APPIMAGETOOL=$PWD/appimagetool RUNTIME=$PWD/runtime packaging/linux.sh
+      - run: APPIMAGE_EXTRACT_AND_RUN=1 target/VibeLens-linux-x86_64.AppImage read tests/samples/player.gd en
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: target/VibeLens-linux-x86_64.AppImage, if-no-files-found: error }
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --locked --release
+        env:
+          # Everything inside one file, so nothing else has to be installed first.
+          RUSTFLAGS: -C target-feature=+crt-static
+      - run: Copy-Item target/release/vibelens.exe VibeLens-windows-x86_64.exe
+      - name: Open the window and take a picture
+        run: |
+          $p = Start-Process ./VibeLens-windows-x86_64.exe -PassThru
+          Start-Sleep 12
+          if ($p.HasExited) { throw "The window closed by itself: $($p.ExitCode)" }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $s = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $b = New-Object System.Drawing.Bitmap $s.Width, $s.Height
+          [System.Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size)
+          $b.Save("$PWD/window.png")
+          Stop-Process $p.Id
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: VibeLens-windows-x86_64.exe, if-no-files-found: error }
+      - uses: actions/upload-artifact@v4
+        with: { name: picture-windows, path: window.png }
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+      - name: Build and sign
+        run: |
+          (umask 077; base64 -d <<<"$KEYSTORE" > "$RUNNER_TEMP/vibelens.keystore")
+          export VIBELENS_KEYSTORE=$RUNNER_TEMP/vibelens.keystore
+          android/build.sh
+          mv target/vibelens.apk VibeLens-android.apk
+        env:
+          KEYSTORE: ${{ secrets.VIBELENS_KEYSTORE_BASE64 }}
+          VIBELENS_KEYSTORE_PASSWORD: ${{ secrets.VIBELENS_KEYSTORE_PASSWORD }}
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: VibeLens-android.apk, if-no-files-found: error }
+
+  release:
+    needs: [linux, windows, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: files }
+      - run: |
+          mkdir out && mv files/{linux,windows,android}/* out/
+          (cd out && sha256sum VibeLens-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" out/* --draft --verify-tag --title "VibeLens ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/${GITHUB_REF_NAME#v}.md"
+        env:
+          GH_TOKEN: ${{ github.token }}

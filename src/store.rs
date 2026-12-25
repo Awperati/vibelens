@@ -76,6 +76,24 @@ impl Flag {
             .map(|(i, m)| i..i + m.len())
             .min_by_key(|r| line_at(r.start).abs_diff(self.start))
     }
+
+    /// The suggestion is now in the file.
+    pub fn finish_with(&mut self, code: String) {
+        self.end = self.start + code.matches('\n').count();
+        self.code = code;
+        self.proposal = None;
+        self.status = Status::Done;
+    }
+
+    /// Makes room for a new request. What was asked before stays readable above it.
+    pub fn reopen(&mut self) {
+        self.proposal = None;
+        self.status = Status::Draft;
+        if !self.prompt.is_empty() {
+            let at = self.messages.len().saturating_sub(1);
+            self.messages.insert(at, Message { from: "you".into(), text: std::mem::take(&mut self.prompt) });
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -343,6 +361,19 @@ pub fn splice(source: &str, at: Range<usize>, new: &str, lang: Option<lang::Lang
         (x, y) if y < x || (x == y && shallow) => b,
         _ => a,
     }
+}
+
+/// Moves a block of code to the left edge.
+pub fn dedent(code: &str) -> String {
+    let depth = code.lines().skip(1).filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).min();
+    let depth = depth.unwrap_or(0);
+    let mut lines = code.lines();
+    let mut out = lines.next().unwrap_or("").to_string();
+    for l in lines {
+        out.push('\n');
+        out.push_str(l.get(depth..).unwrap_or(l.trim_start()));
+    }
+    out
 }
 
 /// How many parts of a file look mistyped.

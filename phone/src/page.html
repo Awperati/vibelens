@@ -1,0 +1,469 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob: mediastream:; connect-src 'self'">
+<title>VibeLens</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --back: #f4f5f8; --page: #fff; --panel: #e9ecf2; --ink: #191d29; --muted: #59617a; --line: #d4d9e4;
+  --accent: #2b50c8; --on-accent: #fff; --flag: #bc3a22; --picked: #e1e8ff;
+  --event: #7a45b5; --recipe: #2b50c8; --setup: #4a5b66; --decision: #98590a; --repeat: #a23a7a;
+  --change: #1b7396; --do: #5a5f9e; --finish: #656d80; --safety: #bc3a22;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --back: #141720; --page: #1b1f2b; --panel: #0f1118; --ink: #e8eaf1; --muted: #9ea6ba; --line: #2e3445;
+    --accent: #93b0ff; --on-accent: #0d1533; --flag: #ff8e73; --picked: #263156;
+    --event: #c5a2f2; --recipe: #93b0ff; --setup: #a9bbc7; --decision: #edb55f; --repeat: #f09ac8;
+    --change: #7cc4e4; --do: #aab0ec; --finish: #9ea6ba; --safety: #ff8e73;
+  }
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+[hidden] { display: none !important; }
+html { height: 100%; }
+body { margin: 0; min-height: 100%; background: var(--back); color: var(--ink); font: 400 1rem/1.5 system-ui, sans-serif; overflow-wrap: anywhere; }
+h1, h2, p { margin: 0; }
+button, textarea, input { font: inherit; color: inherit; }
+button { border: 1px solid var(--line); background: var(--page); border-radius: 8px; padding: 10px 16px; min-height: 48px; }
+button:active { background: var(--picked); }
+button:disabled { opacity: .45; }
+button.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+button.quiet { background: none; border-color: transparent; color: var(--accent); padding: 10px 8px; }
+button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+textarea, input { width: 100%; border: 1px solid var(--line); border-radius: 8px; background: var(--page); padding: 12px; }
+.muted { color: var(--muted); }
+.small { font-size: .875rem; }
+.warn { color: var(--flag); }
+pre { margin: 0; padding: 12px; background: var(--panel); border-radius: 8px; font: .8125rem/1.5 ui-monospace, monospace; white-space: pre-wrap; }
+
+header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 4px; min-height: 56px; padding: 4px 8px; background: var(--panel); border-bottom: 1px solid var(--line); }
+header .name { flex: 1; min-width: 0; padding: 0 8px; }
+header .name b, header .name span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.3; }
+.icon { width: 48px; padding: 0; border: 0; background: none; display: grid; place-items: center; }
+.icon svg { width: 24px; height: 24px; }
+nav { display: flex; padding: 0 16px; gap: 24px; border-bottom: 1px solid var(--line); }
+nav button { border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; padding: 10px 0 7px; color: var(--muted); }
+nav button[aria-selected=true] { color: var(--ink); border-color: var(--accent); font-weight: 600; }
+main { padding: 16px 16px 40px; max-width: 720px; margin: 0 auto; }
+#notice { background: var(--picked); padding: 10px 16px; }
+
+.welcome { min-height: calc(100vh - 56px); display: flex; flex-direction: column; justify-content: center; gap: 24px; }
+.welcome svg { width: 88px; height: 88px; }
+.welcome h1 { font-size: 1.625rem; line-height: 1.25; text-wrap: balance; }
+.welcome ol { margin: 0; padding-left: 1.4em; display: grid; gap: 8px; }
+.stack { display: grid; gap: 8px; }
+
+.folder { margin: 20px 0 4px; }
+.file { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; padding: 12px 0; }
+.file span:first-child { flex: 1; min-width: 0; }
+.count { color: var(--flag); }
+
+.about { padding: 8px 0 12px; display: grid; gap: 4px; }
+.about h1 { font-size: 1.5rem; line-height: 1.25; text-wrap: balance; }
+.row { position: relative; display: flex; gap: 8px; width: 100%; min-height: 44px; text-align: left; border: 0; border-radius: 6px; background: none; padding: 8px 4px 8px calc(var(--depth) * 16px); }
+.row .dot { flex: none; width: 22px; height: 24px; display: grid; place-items: center; color: var(--kind); }
+.row .dot i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.row .dot svg { width: 14px; height: 14px; }
+.row[aria-expanded=true] .dot svg { transform: rotate(90deg); }
+.row .text { flex: 1; min-width: 0; }
+.row.head { margin-top: 10px; }
+.row.head .kind { display: block; font-size: .8125rem; color: var(--kind); }
+.row.head .title { display: block; font-size: 1.125rem; font-weight: 600; line-height: 1.3; }
+.row .mark { flex: none; width: 18px; color: var(--flag); }
+.row.note .text { color: var(--muted); }
+.rowline { display: flex; }
+.rowline .row { flex: 1; min-width: 0; }
+.rowline .more { flex: none; align-self: start; margin-top: 10px; color: var(--muted); }
+.n { font-weight: 600; }
+.v { color: var(--accent); }
+.c { font-family: ui-monospace, monospace; font-size: .875em; }
+
+.flag { background: var(--page); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; display: grid; gap: 8px; }
+.flag .state { color: var(--flag); font-size: .875rem; }
+.flag.done .state { color: var(--muted); }
+.flag .place { border: 0; padding: 0; min-height: 0; text-align: left; background: none; color: var(--muted); font-size: .875rem; }
+.flag .who { color: var(--accent); font-size: .8125rem; display: block; }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.compare h2 { font-size: .875rem; margin-bottom: 2px; }
+
+dialog { width: 100%; max-width: 720px; max-height: 88vh; margin: auto auto 0; border: 0; border-radius: 16px 16px 0 0; padding: 20px 20px 24px; background: var(--page); color: var(--ink); overflow: auto; }
+dialog::backdrop { background: rgb(0 0 0 / .5); }
+dialog .stack { gap: 14px; }
+.camera { position: fixed; inset: 0; z-index: 2; background: #000; }
+.camera video { width: 100%; height: 100%; object-fit: cover; }
+.camera p { position: absolute; left: 0; right: 0; bottom: 96px; text-align: center; color: #fff; padding: 0 24px; text-shadow: 0 1px 4px #000; }
+.camera button { position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); }
+.spin { display: inline-block; width: .85em; height: .85em; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: turn 1s linear infinite; vertical-align: -.1em; margin-right: 6px; }
+@keyframes turn { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation-duration: 4s; } }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<dialog id="sheet"></dialog>
+<template id="logo"><svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2=".7" y2="1"><stop offset="0" stop-color="#6F8CFF"/><stop offset="1" stop-color="#3350D8"/></linearGradient>
+    <radialGradient id="glass" cx=".35" cy=".25" r=".95"><stop offset="0" stop-color="#7389D6"/><stop offset=".55" stop-color="#354AA4"/><stop offset="1" stop-color="#1D2660"/></radialGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2=".8" y2="1"><stop offset="0" stop-color="#FFF"/><stop offset="1" stop-color="#C3D0FF"/></linearGradient>
+    <linearGradient id="code" gradientUnits="userSpaceOnUse" x1="0" y1="154" x2="0" y2="298"><stop offset="0" stop-color="#5CFF8F"/><stop offset="1" stop-color="#1FE36A"/></linearGradient>
+    <linearGradient id="grip" gradientUnits="userSpaceOnUse" x1="340" y1="340" x2="420" y2="420"><stop offset="0" stop-color="#22252E"/><stop offset="1" stop-color="#000"/></linearGradient>
+  </defs>
+  <path d="M256 0C452 0 512 60 512 256S452 512 256 512 0 452 0 256 60 0 256 0Z" fill="url(#tile)"/>
+  <path d="M326 326L404 404" fill="none" stroke="url(#grip)" stroke-width="50" stroke-linecap="round"/>
+  <circle cx="226" cy="226" r="142" fill="url(#glass)" stroke="url(#ring)" stroke-width="34"/>
+  <path d="M124 189A108 108 0 0 1 189 124" fill="none" stroke="#FFF" stroke-opacity=".55" stroke-width="12" stroke-linecap="round"/>
+  <path d="M199 154C171 154 178 179 178 197C178 213 172 221 158 226C172 231 178 239 178 255C178 273 171 298 199 298" fill="none" stroke="url(#code)" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M235 181H280M235 226H298M235 271H268" fill="none" stroke="#FFF" stroke-width="26" stroke-linecap="round"/>
+</svg></template>
+<script type="module">
+"use strict";
+const app = document.getElementById("app"), sheet = document.getElementById("sheet");
+
+/* ---------------------------------------------------------------- asking */
+
+const waiting = new Map();
+let asked = 0;
+window.answer = (id, text) => { waiting.get(id)?.(JSON.parse(text)); waiting.delete(id); };
+
+function ask(op, more = {}) {
+  const once = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, "0")).join("");
+  const text = JSON.stringify({ op, once, ...more });
+  if (!window.Phone) return fetch("ask", { method: "POST", body: text }).then(r => r.json());
+  return new Promise(done => { waiting.set(++asked, done); Phone.ask(asked, text); });
+}
+
+/* ---------------------------------------------------------------- drawing */
+
+let texts = {};
+const t = (key, fill = {}) => (texts[key] ?? key).replace(/\{(\w+)\}/g, (all, n) => fill[n] ?? all);
+
+function el(tag, props = {}, ...inside) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  e.append(...inside.flat().filter(x => x !== null && x !== undefined && x !== false));
+  return e;
+}
+
+const SHAPES = {
+  back: "M15 5l-7 7 7 7", more: "M12 5.5v.01M12 12v.01M12 18.5v.01", open: "M8 5l8 7-8 7",
+  flag: "M6 21V4M6 5l11 4-11 4", code: "M9 7l-5 5 5 5M15 7l5 5-5 5",
+};
+function shape(name, width = 2) {
+  const ns = "http://www.w3.org/2000/svg", s = document.createElementNS(ns, "svg"), p = document.createElementNS(ns, "path");
+  s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("aria-hidden", "true");
+  p.setAttribute("d", SHAPES[name]); p.setAttribute("fill", "none"); p.setAttribute("stroke", "currentColor");
+  p.setAttribute("stroke-width", name === "more" ? 3.5 : width); p.setAttribute("stroke-linecap", "round"); p.setAttribute("stroke-linejoin", "round");
+  s.append(p); return s;
+}
+const logo = () => document.getElementById("logo").content.cloneNode(true);
+
+const button = (label, onclick, kind = "", more = {}) => el("button", { class: kind, onclick, ...more }, label);
+const iconButton = (name, label, onclick, kind = "") => el("button", { class: "icon " + kind, "aria-label": label, onclick }, shape(name));
+const parts = list => list.map(([text, role]) => role ? el("span", { class: role[0] }, text) : text);
+const problemText = a => ({ away: t("ph_away"), bad_code: t("ph_bad_code"), old_code: t("ph_old_code"), removed: t("ph_removed"),
+  no_folder: t("ph_no_folder"), lost: t("ui_flag_lost") })[a.problem] ?? t("ui_problem", { why: a.why });
+
+/* ---------------------------------------------------------------- state */
+
+const s = { screen: "wait", tab: "files", computer: "", home: null, flags: null, file: null, doc: null, notice: "", find: "" };
+const opened = new Map();
+let timer = 0, turn = 0;
+
+function go(screen, more = {}) {
+  Object.assign(s, { screen, notice: "" }, more);
+  if (sheet.open) sheet.close();
+  draw(); scrollTo(0, 0); refresh();
+}
+
+/* What the phone's own "back" does. Says whether there was anything to go back from. */
+window.back = () => {
+  if (stopCamera) return stopCamera(), true;
+  if (sheet.open) return sheet.close(), true;
+  if (s.screen === "paste") return go("link"), true;
+  if (s.screen === "file") return go("home"), true;
+  if (s.screen === "home" && s.tab === "flags") return go("home", { tab: "files" }), true;
+  return false;
+};
+
+/* Asks for what is on screen again and again, faster while something is being worked on. */
+async function refresh(more = {}) {
+  clearTimeout(timer);
+  if (!["home", "file"].includes(s.screen) || document.hidden) return;
+  const mine = ++turn, { screen, file } = s;
+  const stampOf = x => x?.stamp ?? "";
+  const jobs = screen === "file"
+    ? [["doc", ask("read", { file, seen: stampOf(s.doc), ...more })], ["flags", ask("flags", { seen: stampOf(s.flags) })]]
+    : [["home", ask("home", { seen: stampOf(s.home) })], ["flags", ask("flags", { seen: stampOf(s.flags) })]];
+  const answers = await Promise.all(jobs.map(([, a]) => a));
+  if (mine !== turn) return;
+  let changed = false, notice = "";
+  for (const [i, a] of answers.entries()) {
+    if (a.problem === "removed") return go("link", { notice: t("ph_removed"), home: null, flags: null, doc: null });
+    if (a.problem) notice = problemText(a);
+    else if (!a.same) { s[jobs[i][0]] = a; changed = true; }
+  }
+  if (s.home?.computer) s.computer = s.home.computer;
+  if (notice !== s.notice) { s.notice = notice; changed = true; }
+  if (changed) draw();
+  const busy = s.doc?.busy || s.flags?.flags.some(f => f.status === "ui_working");
+  timer = setTimeout(refresh, notice ? 4000 : busy ? 1200 : 4000);
+}
+document.addEventListener("visibilitychange", () => document.hidden ? clearTimeout(timer) : refresh());
+
+/* ---------------------------------------------------------------- screens */
+
+function draw() {
+  const at = scrollY, field = document.activeElement?.id === "find" ? document.activeElement.selectionStart : null;
+  app.replaceChildren(...({ wait: () => [], link: linkScreen, paste: pasteScreen, home: homeScreen, file: fileScreen })[s.screen]());
+  if (field !== null) { const f = document.getElementById("find"); f?.focus(); f?.setSelectionRange(field, field); }
+  scrollTo(0, at);
+}
+
+const notice = () => s.notice && el("p", { id: "notice", role: "status" }, s.notice);
+
+function linkScreen() {
+  return [notice(), el("main", { class: "welcome" }, logo(),
+    el("h1", {}, t("ph_welcome")),
+    el("ol", {}, el("li", {}, t("ph_step_pc")), el("li", {}, t("ph_step_scan"))),
+    el("div", { class: "stack" }, button(t("ph_scan"), camera, "main"), button(t("ph_paste"), () => go("paste"), "quiet")))].filter(Boolean);
+}
+
+function pasteScreen() {
+  const field = el("textarea", { rows: 4, "aria-label": t("ph_paste"), autocapitalize: "characters", autocomplete: "off", spellcheck: "false" });
+  return [notice(), el("main", { class: "welcome" }, el("h1", {}, t("ph_paste")), field,
+    el("div", { class: "stack" }, button(t("ph_link"), () => link(field.value), "main"), button(t("ui_back"), () => go("link"), "quiet")))].filter(Boolean);
+}
+
+async function link(code) {
+  s.notice = t("ph_linking"); draw();
+  const a = await ask("link", { code, name: window.Phone?.name?.() ?? "Phone" });
+  if (a.problem) { s.notice = problemText(a); s.screen = "link"; return draw(); }
+  await start();
+}
+
+let stopCamera = null;
+async function camera() {
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 1280 } } }); }
+  catch { s.notice = t("ph_no_camera"); return draw(); }
+  const video = el("video", { playsinline: true, muted: true });
+  video.srcObject = stream; video.muted = true;
+  const view = el("div", { class: "camera" }, video, el("p", {}, t("ph_step_scan")), button(t("ui_cancel"), () => stopCamera()));
+  document.body.append(view);
+  let live = true;
+  stopCamera = () => { live = false; stream.getTracks().forEach(x => x.stop()); view.remove(); stopCamera = null; };
+  await video.play().catch(() => {});
+  const canvas = document.createElement("canvas"), pen = canvas.getContext("2d", { willReadFrequently: true });
+  while (live) {
+    const { videoWidth: vw, videoHeight: vh } = video;
+    if (vw) {
+      // The whole picture, so the code may be anywhere in it.
+      const less = Math.min(1, 800 / Math.max(vw, vh)), w = canvas.width = Math.round(vw * less), h = canvas.height = Math.round(vh * less);
+      pen.drawImage(video, 0, 0, w, h);
+      const { data } = pen.getImageData(0, 0, w, h);
+      let grey = "";
+      for (let i = 0; i < data.length; i += 4) grey += String.fromCharCode((data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8);
+      const { code } = await ask("scan", { w, h, grey: btoa(grey) });
+      if (live && code) { stopCamera(); return link(code); }
+    }
+    await new Promise(r => setTimeout(r, 120));
+  }
+}
+
+function top(name, under, back, ...buttons) {
+  return el("header", {}, back && iconButton("back", t("ui_back"), back),
+    el("div", { class: "name" }, el("b", {}, name), under && el("span", { class: "small muted" }, under)), ...buttons);
+}
+
+function homeScreen() {
+  const ready = s.flags?.flags.filter(f => f.status === "ui_proposed").length ?? 0;
+  const open = s.flags?.flags.filter(f => f.status !== "ui_done").length ?? 0;
+  const tab = (id, label) => el("button", { role: "tab", "aria-selected": String(s.tab === id), onclick: () => { s.tab = id; draw(); scrollTo(0, 0); } }, label);
+  return [
+    top(s.home?.project ?? "VibeLens", s.computer, null, iconButton("more", t("ph_unlink", { pc: s.computer }), unlinkSheet)),
+    notice(),
+    el("nav", { role: "tablist" }, tab("files", t("ui_files")), tab("flags", t("ui_flags") + (open ? ` (${open})` : ""))),
+    el("main", {}, s.tab === "flags" ? flagList(s.flags?.flags) : fileList()),
+  ].filter(Boolean);
+}
+
+function fileList() {
+  if (!s.home) return s.notice ? [] : [el("p", { class: "muted" }, el("span", { class: "spin" }), t("ph_loading"))];
+  if (!s.home.files.length) return [el("p", { class: "muted" }, t("ui_no_files"))];
+  const out = []; let folder = "";
+  for (const f of s.home.files) {
+    const cut = f.file.lastIndexOf("/"), dir = f.file.slice(0, Math.max(cut, 0));
+    if (dir !== folder) { folder = dir; out.push(el("p", { class: "folder small muted" }, dir)); }
+    out.push(el("button", { class: "file", onclick: () => openFile(f.file) },
+      el("span", { class: f.readable ? "" : "muted" }, f.file.slice(cut + 1)),
+      f.flags > 0 && el("span", { class: "count", "aria-label": `${t("ui_flags")}: ${f.flags}` }, f.flags)));
+  }
+  return out;
+}
+
+const openFile = (file, more = {}) => go("file", { file, doc: null, find: "", ...more });
+
+function fileScreen() {
+  const d = s.doc, short = s.file.split("/").pop();
+  const head = [top(short, s.home?.project, () => go("home")), notice()].filter(Boolean);
+  if (!d) return [...head, el("main", {}, s.notice ? [] : el("p", { class: "muted" }, el("span", { class: "spin" }), t("ph_loading")))];
+  if (d.code !== undefined) return [...head, el("main", { class: "stack" }, el("p", { class: "muted" }, t("ui_cannot_read")), el("pre", {}, d.code))];
+  const about = el("div", { class: "about" }, el("h1", {}, d.title || short), d.say && el("p", {}, d.say), state(d));
+  const find = el("input", { id: "find", type: "search", placeholder: t("ui_find"), "aria-label": t("ui_find"), value: s.find,
+    oninput: e => { s.find = e.target.value; draw(); } });
+  const list = visible(d);
+  return [...head, el("main", {}, about, d.items.length > 14 && find,
+    d.items.length ? (list.length ? list.map(row) : el("p", { class: "muted" }, t("ui_no_match"))) : el("p", { class: "muted" }, t("ui_empty")))];
+}
+
+function state(d) {
+  if (d.failure) return el("div", { class: "stack small" }, el("p", { class: "warn" }, t("ui_ai_failed", { ai: d.ai, why: d.failure })),
+    el("div", {}, button(t("ui_try_again"), () => refresh({ again: true }))));
+  if (d.busy) return el("p", { class: "small muted", role: "status" }, el("span", { class: "spin" }), t("ui_translating", { ai: d.ai, done: d.done, all: d.all }));
+  return el("div", { class: "small muted" }, d.by ? t("ui_translated", { ai: d.by }) : t("ui_simple"),
+    d.more && el("div", {}, button(t("ui_rest"), () => refresh({ rest: true }))));
+}
+
+const said = i => i.parts ? i.parts.map(p => p[0]).join("") : i.title || i.say;
+const isOpen = (d, i) => opened.get(d.file + i.key) ?? (!["kind_recipe", "kind_event"].includes(i.kind) || d.items.length <= 14);
+
+function visible(d) {
+  const find = s.find.trim().toLowerCase();
+  if (find) return d.items.filter(i => `${i.title ?? ""} ${i.say ?? ""} ${said(i)}`.toLowerCase().includes(find)).map(i => ({ ...i, depth: 0 }));
+  const out = []; let closed = Infinity;
+  for (const i of d.items) {
+    if (i.depth > closed) continue;
+    closed = Infinity; out.push(i);
+    if (i.steps && !isOpen(d, i)) closed = i.depth;
+  }
+  return out;
+}
+
+const COLOURS = { kind_blueprint: "setup", kind_memory: "change", kind_note: "finish", kind_unknown: "safety" };
+
+function row(i) {
+  const d = s.doc, open = i.steps > 0 && isOpen(d, i), colour = COLOURS[i.kind] ?? i.kind.slice(5);
+  const text = i.parts
+    ? el("span", { class: i.head ? "title" : "" }, parts(i.parts))
+    : i.head ? [el("span", { class: "title" }, i.title || i.say), i.title && el("span", {}, i.say)] : i.say;
+  const main = el("button", {
+    class: `row${i.head ? " head" : ""}${i.kind === "kind_note" ? " note" : ""}`, style: `--depth:${i.depth};--kind:var(--${colour})`,
+    "aria-expanded": i.steps > 0 ? String(open) : null,
+    onclick: () => { if (i.steps > 0) { opened.set(d.file + i.key, !open); draw(); } else sentence(i); },
+  },
+    el("span", { class: "dot" }, i.steps > 0 ? shape("open", 3) : el("i")),
+    el("span", { class: "text" }, i.head && el("span", { class: "kind" }, t(i.kind)), text,
+      i.head && i.steps > 0 && !open && el("span", { class: "small muted", style: "display:block" }, t("ui_steps", { n: i.steps }))),
+    i.flag && el("span", { class: "mark" }, shape("flag")));
+  return i.steps > 0 ? el("div", { class: "rowline" }, main, iconButton("more", said(i), () => sentence(i), "more")) : main;
+}
+
+/* ---------------------------------------------------------------- sheets */
+
+function show(...inside) {
+  sheet.replaceChildren(el("div", { class: "stack" }, ...inside));
+  if (!sheet.open) sheet.showModal();
+}
+sheet.addEventListener("click", e => { if (e.target === sheet) sheet.close(); });
+
+/* One sentence: its code, and what should change about it. */
+function sentence(i) {
+  const flag = s.flags?.flags.find(f => f.id === i.flag);
+  const code = el("div");
+  const showCode = button(t("ui_show_code"), async () => {
+    const a = await ask("code", { file: s.file, key: i.key });
+    code.replaceChildren(a.problem ? el("p", { class: "warn" }, problemText(a)) : el("pre", {}, a.code));
+    showCode.remove();
+  }, "quiet");
+  const words = el("p", {}, i.parts ? parts(i.parts) : [i.head && i.title && el("b", { style: "display:block" }, i.title), i.say]);
+  show(words, code, showCode,
+    flag && flag.status !== "ui_draft" ? flagCard(flag) : wishForm(flag, (wish, then) => flag
+      ? ask("wish", { id: flag.id, wish, then }) : ask("flag", { file: s.file, key: i.key, wish, then })));
+}
+
+function wishForm(flag, send) {
+  const field = el("textarea", { rows: 3, placeholder: t("ui_flag_hint"), "aria-label": t("ui_flag_hint") });
+  field.value = flag?.wish ?? "";
+  const wrong = el("p", { class: "warn", role: "alert", hidden: true });
+  const ai = s.flags?.ai;
+  const sendAs = then => async () => {
+    if (!field.value.trim()) return field.focus();
+    buttons.querySelectorAll("button").forEach(b => { b.disabled = true; });
+    const a = await send(field.value, then);
+    if (a.problem) {
+      wrong.textContent = problemText(a); wrong.hidden = false;
+      buttons.querySelectorAll("button").forEach(b => { b.disabled = false; });
+      return;
+    }
+    go("home", { tab: "flags" });
+  };
+  const buttons = el("div", { class: "stack" },
+    ai && button(t("ui_ask_now", { ai }), sendAs("ask"), "main"),
+    button(t("ui_leave"), sendAs("leave"), ai ? "" : "main"));
+  return el("div", { class: "stack" }, talk(flag), field, wrong, buttons);
+}
+
+function unlinkSheet() {
+  show(el("p", {}, t("ph_unlink", { pc: s.computer })), el("div", { class: "buttons" },
+    button(t("ui_phone_remove"), async () => { await ask("unlink"); sheet.close(); go("link", { home: null, flags: null, doc: null }); }, "main"),
+    button(t("ui_cancel"), () => sheet.close())));
+}
+
+/* ---------------------------------------------------------------- flags */
+
+function flagList(flags) {
+  if (!flags) return s.notice ? [] : [el("p", { class: "muted" }, el("span", { class: "spin" }), t("ph_loading"))];
+  if (!flags.length) return [el("p", { class: "muted" }, t("ph_no_flags"))];
+  const first = f => ["ui_proposed", "ui_answered", "ui_working", "ui_draft", "ui_waiting", "ui_done"].indexOf(f.status);
+  return [...flags].sort((a, b) => first(a) - first(b)).map(flagCard);
+}
+
+const talk = f => f?.messages.map(m => el("p", {}, el("span", { class: "who" }, m.from === "you" ? t("ui_you") : m.from), m.text));
+
+function flagCard(f) {
+  const act = (op, after) => async e => {
+    e.target.disabled = true;
+    const a = await ask(op, { id: f.id });
+    if (sheet.open) sheet.close();
+    await refresh();
+    if (a.problem) s.notice = problemText(a); else if (after) s.notice = after;
+    draw();
+  };
+  const rows = list => list.map(r => r === null ? el("p", { class: "muted" }, "…") : el("p", { style: `padding-left:${r[0] * 12}px` }, parts(r[1])));
+  const code = el("div");
+  const showCode = f.code && button(t("ui_show_code"), () => { code.replaceChildren(el("pre", {}, f.code)); showCode.remove(); }, "quiet");
+  const buttons = {
+    ui_draft: () => [button(t("ui_continue"), () => show(f.words && el("p", { class: "muted" }, f.words),
+      wishForm(f, (wish, then) => ask("wish", { id: f.id, wish, then }))), "main"), button(t("ui_delete"), act("delete"), "quiet")],
+    ui_proposed: () => [f.after && button(t("ui_accept"), act("accept", t("ph_used")), "main"), button(t("ui_reject"), act("reopen"))],
+    ui_done: () => [button(t("ui_reopen"), act("reopen"), "quiet"), button(t("ui_delete"), act("delete"), "quiet")],
+  }[f.status] ?? (() => [button(t("ui_mark_done"), act("done")), button(t("ui_reopen"), act("reopen"), "quiet")]);
+  return el("article", { class: "flag" + (f.status === "ui_done" ? " done" : "") },
+    el("span", { class: "state" }, f.status === "ui_working" && el("span", { class: "spin" }), t(f.status)),
+    el("button", { class: "place", onclick: () => openFile(f.file) }, f.file + (f.words ? " · " + f.words : "")),
+    f.lost && el("p", { class: "warn small" }, t("ui_flag_lost")),
+    f.wish && el("p", {}, f.wish), talk(f),
+    f.after && el("div", { class: "compare stack" }, el("div", {}, el("h2", {}, t("ui_now")), rows(f.before)), el("div", {}, el("h2", {}, t("ui_after")), rows(f.after))),
+    f.broken && el("p", { class: "warn" }, t("ui_change_broken")),
+    code, showCode, el("div", { class: "buttons" }, buttons()));
+}
+
+/* ---------------------------------------------------------------- start */
+
+async function start() {
+  const a = await ask("start", { language: navigator.language });
+  texts = a.texts; s.computer = a.computer;
+  go(a.linked ? "home" : "link", { tab: "files" });
+}
+start();
+</script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=VibeLens
+Comment=Read your game's code in plain words
+Comment[de]=Lies den Code deines Spiels in einfachen Worten
+Comment[es]=Lee el código de tu juego en palabras sencillas
+Comment[fr]=Lisez le code de votre jeu avec des mots simples
+Comment[ja]=ゲームのコードをわかりやすい言葉で読む
+Comment[pt]=Leia o código do seu jogo em palavras simples
+Comment[zh]=用简单的话读懂你的游戏代码
+Exec=vibelens
+Icon=vibelens
+Terminal=false
+Categories=Development;
+StartupWMClass=vibelens

@@ -1,0 +1,20 @@
+[package]
+name = "vibelens-phone"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "The part of VibeLens that runs on a phone, and the connection both sides use."
+license = "CC-BY-4.0"
+publish = false
+
+[dependencies]
+data-encoding = "2"
+getrandom = "0.4"
+iroh = "1.7"
+rqrr = { version = "0.11", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22"

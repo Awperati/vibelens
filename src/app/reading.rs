@@ -2,6 +2,7 @@
 
 use super::{App, theme};
 use crate::reader::Kind;
+use crate::store::dedent;
 use crate::words::plain;
 use eframe::egui::{self, Color32, RichText, Sense, Shape, Stroke, Ui, UiBuilder, pos2, vec2};
 
@@ -401,17 +402,4 @@ pub(super) fn flag_mark(ui: &Ui, spot: egui::Rect, color: Color32) {
     ui.painter().line_segment([foot, foot + vec2(0.0, 14.0)], Stroke::new(1.5, color));
     let cloth = vec![foot, foot + vec2(10.0, 3.5), foot + vec2(0.0, 7.5)];
     ui.painter().add(Shape::convex_polygon(cloth, color, Stroke::NONE));
-}
-
-/// Moves a block of code to the left edge.
-pub(super) fn dedent(code: &str) -> String {
-    let depth = code.lines().skip(1).filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).min();
-    let depth = depth.unwrap_or(0);
-    let mut lines = code.lines();
-    let mut out = lines.next().unwrap_or("").to_string();
-    for l in lines {
-        out.push('\n');
-        out.push_str(l.get(depth..).unwrap_or(l.trim_start()));
-    }
-    out
 }

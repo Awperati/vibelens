@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The drawing from assets/logo/draw.py, inside the middle that Android never cuts off. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="0.156" android:scaleY="0.156" android:translateX="12.24" android:translateY="12.24">
+        <path android:pathData="M326,326L404,404" android:strokeWidth="50" android:strokeLineCap="round" android:strokeLineJoin="round" ><aapt:attr name="android:strokeColor"><gradient android:type="linear" android:startX="340" android:startY="340" android:endX="420" android:endY="420"><item android:offset="0" android:color="#22252E" /><item android:offset="1" android:color="#000000" /></gradient></aapt:attr></path>
+        <path android:pathData="M226,84A142,142 0 1 1 226,368A142,142 0 1 1 226,84Z" android:strokeWidth="34" android:strokeLineCap="round" android:strokeLineJoin="round" ><aapt:attr name="android:fillColor"><gradient android:type="radial" android:centerX="185" android:centerY="155" android:gradientRadius="270"><item android:offset="0" android:color="#7389D6" /><item android:offset="0.55" android:color="#354AA4" /><item android:offset="1" android:color="#1D2660" /></gradient></aapt:attr><aapt:attr name="android:strokeColor"><gradient android:type="linear" android:startX="84" android:startY="84" android:endX="311" android:endY="368"><item android:offset="0" android:color="#FFFFFF" /><item android:offset="1" android:color="#C3D0FF" /></gradient></aapt:attr></path>
+        <path android:pathData="M124,189A108,108 0 0 1 189,124" android:strokeWidth="12" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeColor="#8CFFFFFF"></path>
+        <path android:pathData="M199,154C171,154 178,179 178,197C178,213 172,221 158,226C172,231 178,239 178,255C178,273 171,298 199,298" android:strokeWidth="26" android:strokeLineCap="round" android:strokeLineJoin="round" ><aapt:attr name="android:strokeColor"><gradient android:type="linear" android:startX="0" android:startY="154" android:endX="0" android:endY="298"><item android:offset="0" android:color="#5CFF8F" /><item android:offset="1" android:color="#1FE36A" /></gradient></aapt:attr></path>
+        <path android:pathData="M235,181H280M235,226H298M235,271H268" android:strokeWidth="26" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeColor="#FFFFFF"></path>
+    </group>
+</vector>

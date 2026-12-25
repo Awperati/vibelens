@@ -1,7 +1,7 @@
 //! Choices that belong to the person, not to a project. Kept in one file on this computer.
 
 use crate::ai::Ai;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
@@ -136,34 +136,47 @@ pub fn folder() -> Option<PathBuf> {
     std::env::var_os("VIBELENS_CONFIG").map(PathBuf::from).or_else(|| Some(dirs::config_dir()?.join("vibelens")))
 }
 
-fn path() -> Result<PathBuf, String> {
-    Ok(folder().ok_or("this computer has no settings folder")?.join("settings.json"))
+fn path(name: &str) -> Result<PathBuf, String> {
+    Ok(folder().ok_or("this computer has no settings folder")?.join(name))
 }
 
+const SETTINGS: &str = "settings.json";
+
 pub fn modified() -> Option<SystemTime> {
-    fs::metadata(path().ok()?).ok()?.modified().ok()
+    fs::metadata(path(SETTINGS).ok()?).ok()?.modified().ok()
 }
 
 pub fn load() -> Result<Settings, String> {
-    match fs::read_to_string(path()?) {
-        Ok(t) => serde_json::from_str(&t).map_err(|e| format!("settings.json: {e}")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
-        Err(e) => Err(format!("settings.json: {e}")),
-    }
+    load_file(SETTINGS)
 }
 
 /// Loads, changes and saves the settings while no one else can touch them. The window and
 /// `vibelens setup` may both be running.
 pub fn change(edit: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
-    let fail = |e: std::io::Error| format!("settings.json: {e}");
-    let path = path()?;
+    change_file(SETTINGS, edit)
+}
+
+pub(crate) fn load_file<T: DeserializeOwned + Default>(name: &str) -> Result<T, String> {
+    match fs::read_to_string(path(name)?) {
+        Ok(t) => serde_json::from_str(&t).map_err(|e| format!("{name}: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(format!("{name}: {e}")),
+    }
+}
+
+pub(crate) fn change_file<T>(name: &str, edit: impl FnOnce(&mut T)) -> Result<T, String>
+where
+    T: DeserializeOwned + Serialize + Default,
+{
+    let fail = |e: std::io::Error| format!("{name}: {e}");
+    let path = path(name)?;
     let dir = path.parent().ok_or("no settings folder")?;
     fs::create_dir_all(dir).map_err(fail)?;
     let lock = File::create(dir.join(".lock")).map_err(fail)?;
     lock.lock().map_err(fail)?;
-    let mut settings = load()?;
-    edit(&mut settings);
-    let fresh = dir.join(".settings.new");
+    let mut data: T = load_file(name)?;
+    edit(&mut data);
+    let fresh = dir.join(format!(".{name}.new"));
     let _ = fs::remove_file(&fresh);
     let mut options = File::options();
     options.write(true).create_new(true);
@@ -174,10 +187,10 @@ pub fn change(edit: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
         options.mode(0o600);
     }
     let mut file = options.open(&fresh).map_err(fail)?;
-    file.write_all(serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?.as_bytes()).map_err(fail)?;
+    file.write_all(serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?.as_bytes()).map_err(fail)?;
     file.sync_all().map_err(fail)?;
     fs::rename(&fresh, &path).map_err(fail)?;
-    Ok(settings)
+    Ok(data)
 }
 
 #[cfg(test)]

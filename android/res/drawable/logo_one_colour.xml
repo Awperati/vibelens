@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The drawing from assets/logo/draw.py, inside the middle that Android never cuts off. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="0.156" android:scaleY="0.156" android:translateX="12.24" android:translateY="12.24">
+        <path android:pathData="M326,326L404,404" android:strokeWidth="50" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeColor="#FFFFFF"></path>
+        <path android:pathData="M226,84A142,142 0 1 1 226,368A142,142 0 1 1 226,84Z" android:strokeWidth="34" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeColor="#FFFFFF"></path>
+        <path android:pathData="M199,154C171,154 178,179 178,197C178,213 172,221 158,226C172,231 178,239 178,255C178,273 171,298 199,298" android:strokeWidth="26" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeColor="#FFFFFF"></path>
+        <path android:pathData="M235,181H280M235,226H298M235,271H268" android:strokeWidth="26" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeColor="#FFFFFF"></path>
+    </group>
+</vector>

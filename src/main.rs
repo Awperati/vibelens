@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use vibelens::{lang::Lang, mcp, reader, settings, setup, store::Project, words};
+use vibelens::{lang::Lang, mcp, phone, reader, settings, setup, store::Project, words};
 
 const HELP: &str = "\
 VibeLens reads your game's code back to you in plain words.
@@ -11,6 +11,7 @@ VibeLens reads your game's code back to you in plain words.
 vibelens [folder]                 open the window
 vibelens read <file> [language]   print a file in simple sentences, without AI
 vibelens mcp [folder]             serve a project to an AI app over MCP
+vibelens phone [folder]           let a phone connect, without opening the window
 vibelens setup                    choose an AI from the terminal";
 
 /// A window program on Windows has no terminal of its own, so it borrows the one it was started from.
@@ -37,6 +38,8 @@ fn main() -> ExitCode {
         ["read", file, language] => read(file, Some(language)),
         ["mcp"] => serve("."),
         ["mcp", folder] => serve(folder),
+        ["phone"] => phone::run(Path::new(".")),
+        ["phone", folder] => phone::run(Path::new(folder)),
         ["setup", ..] => setup::run(&args[1..]),
         [folder] if Path::new(folder).is_dir() => window(Some(folder.into())),
         _ => Err(format!("Not understood.\n\n{HELP}")),
