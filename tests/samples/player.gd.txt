@@ -1,0 +1,50 @@
+This file controls a character that can move
+Other files know this as ‘player’
+How fast the hero runs.
+Remember ‘speed’: 200.0 (you can tune this in the game engine)
+Remember ‘sprite’: the ‘sprite 2D’ piece
+Never changes – ‘jump force’: -400.0
+The choices for ‘state’: ‘idle’, ‘running’ and ‘hurt’
+This can announce ‘died’
+Remember ‘health’: 100
+Remember ‘coins’: an empty list
+Remember ‘is alive’: yes
+When this first appears in the game
+  Join the group “players”
+  Write “Ready!” in the log
+  When ‘timeout’ of the ‘timer’ piece happens, do ‘on timer timeout’
+On every movement step (many times a second)
+  If it is not the case that this is standing on the floor
+    Raise ‘y’ of ‘velocity’ by ‘gravity’ times the time since the last frame
+  Otherwise, if the player just pressed “jump” and ‘is alive’ is on or present
+    Set ‘y’ of ‘velocity’ to ‘jump force’
+  Otherwise
+    Do nothing
+  Remember ‘direction’: which way the player is pushing, “left” or “right”
+  Set ‘x’ of ‘velocity’ to ‘direction’ times ‘speed’ if ‘direction’ is on or present, otherwise 0
+  Move, sliding along anything in the way
+How to do ‘take damage’, using ‘amount’ and ‘source’
+  Lower ‘health’ by ‘amount’
+  If ‘health’ is 0 or less
+    Set ‘is alive’ to no
+    Announce ‘died’, passing along the size of ‘coins’
+    Announce ‘died’, passing along 3
+    Remove this from the game
+    Finish, and hand back 0
+  For each ‘coin’ in ‘coins’
+    Multiply ‘value’ of ‘coin’ by 2
+    If there is no ‘coin’
+      Skip to the next round
+  Repeat 10 times, counting with ‘i’
+    Do ‘spawn enemy’, using ‘i’
+  Keep repeating while the size of ‘coins’ is more than 5
+    Take the last item out of ‘coins’
+    Stop repeating
+  Look at ‘state’ and pick the matching case
+    When it is ‘idle’ (‘state’)
+      Tell ‘sprite’ to do ‘play’, using “idle”
+    In any other case
+      Tell ‘sprite’ to do ‘stop’
+  Wait 1.5 seconds
+  Add a random number between 1 and 6 to ‘coins’
+  Finish, and hand back ‘health’

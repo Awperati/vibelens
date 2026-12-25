@@ -1,0 +1,46 @@
+[package]
+name = "vibelens"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Reads your game's code back to you in plain words, in your own language, with flags your AI can act on."
+license = "CC-BY-4.0"
+readme = "README.md"
+exclude = ["/.github", "/docs"]
+default-run = "vibelens"
+
+[dependencies]
+dirs = "7"
+eframe = "0.38"
+getrandom = "0.4"
+ignore = "0.4"
+rfd = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.11"
+sys-locale = "0.3"
+tempfile = "3"
+tree-sitter = "0.27"
+tree-sitter-c-sharp = "0.25"
+tree-sitter-cpp = "0.23"
+tree-sitter-gdscript = "6"
+tree-sitter-javascript = "0.25"
+tree-sitter-lua = "0.5"
+tree-sitter-python = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-typescript = "0.23"
+ureq = { version = "3", features = ["json"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+
+[dev-dependencies]
+egui_kittest = { version = "0.38", features = ["eframe", "wgpu", "snapshot"] }
+
+# Libraries are always optimised, so a debug build of the editor stays smooth.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+strip = true

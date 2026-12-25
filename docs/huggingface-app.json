@@ -1,0 +1,10 @@
+{
+  "client_id": "https://raw.githubusercontent.com/Awperati/vibelens/main/docs/huggingface-app.json",
+  "client_name": "VibeLens",
+  "client_uri": "https://github.com/Awperati/vibelens",
+  "redirect_uris": ["http://127.0.0.1/callback"],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "scope": "openid profile inference-api",
+  "token_endpoint_auth_method": "none"
+}

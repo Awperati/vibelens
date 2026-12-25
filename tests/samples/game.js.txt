@@ -1,0 +1,50 @@
+Bring in ‘enemy’ from “./enemy.js”
+Bring in ‘three’ from “three”
+Remember ‘canvas’: the object named “game”
+Remember ‘score’: 0
+Remember ‘player’: details (‘x’: 50, ‘y’: 50 and ‘speed’: 5)
+Remember ‘keys’: an empty list
+Draws one frame.
+How to do ‘game loop’, using ‘timestamp’
+  Tell ‘ctx’ to do ‘clear rect’, using 0, 0, ‘width’ of ‘canvas’ and ‘height’ of ‘canvas’
+  If item “ArrowUp” of ‘keys’ is on or present and ‘y’ of ‘player’ is more than 0
+    Lower ‘y’ of ‘player’ by ‘speed’ of ‘player’
+  Otherwise, if ‘score’ is 100 or more
+    Show the player a message: “You win with ‘score’ points!”
+  Otherwise
+    Raise ‘score’ by 1
+  For each ‘enemy’ in ‘enemies’
+    Tell ‘enemy’ to do ‘update’
+  Repeat the size of ‘enemies’ times, counting with ‘i’
+    Tell item ‘i’ of ‘enemies’ to do ‘draw’, using ‘ctx’
+  On the next frame, do ‘game loop’
+Blueprint for ‘bullet’, based on a picture in the game
+  Remember ‘damage’: 10
+  When a new one is made, using ‘x’ and ‘y’
+    Do the normal setup it is based on
+    Set ‘alive’ to yes
+  How to do ‘hit’, using ‘target’
+    Lower ‘health’ of ‘target’ by ‘damage’
+    Finish, and hand back ‘alive’ is off or missing or ‘health’ of ‘target’ is 0
+When a key press happens
+  Set item ‘key’ of ‘e’ of ‘keys’ to yes
+After 3000 milliseconds
+  Do ‘spawn boss’
+How to do ‘heal’, using ‘amount’
+  Remember ‘res’: the result of ‘fetch’ using “/api” (waiting until it is ready)
+  Try this, in case it goes wrong
+    Do ‘save’
+  If it goes wrong
+    Write ‘err’ in the log
+How to do ‘double’, using ‘x’
+  The answer is ‘x’ times 2
+Look at ‘mode’ and pick the matching case
+  When it is “easy”
+    Set ‘lives’ to 5
+  In any other case
+    Set ‘lives’ to 3
+Do this, then repeat while ‘dice’ is less than 6
+  Do ‘roll’
+Remember ‘lucky’: “yes” if a random number between 0 and 1 is less than 0.5, otherwise “no”
+Forget ‘x’ of ‘player’
+Let other files use ‘game loop’

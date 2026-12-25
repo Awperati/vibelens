@@ -1,0 +1,43 @@
+Bring in bevy::prelude::*
+Never changes – ‘speed’: 4.0
+The ship.
+Blueprint for ‘ship’
+  Remember ‘hull’ (a number)
+  Remember ‘name’ (text)
+The choices for ‘phase’: ‘menu’ and ‘playing’
+What anything called ‘hit’ must have
+  How to do ‘hit’, using ‘by’
+How ‘ship’ does the job of ‘hit’
+  How to do ‘hit’, using ‘by’
+    Lower ‘hull’ by ‘by’
+    If ‘hull’ is 0 or less
+      Write “‘name’ exploded” in the log
+      Finish here
+How to do ‘total’, using ‘items’
+  Remember ‘sum’: 0
+  For each ‘item’ in ‘items’
+    Raise ‘sum’ by ‘item’
+  Repeat 10 times, counting with ‘i’
+    Do ‘step’, using ‘i’
+  Repeat until told to stop
+    Raise ‘sum’ by 1
+    If ‘sum’ is more than 100
+      Stop repeating
+  Keep repeating while ‘sum’ is more than 5
+    Lower ‘sum’ by 1
+  Remember ‘label’: “big” if ‘sum’ is more than 3, otherwise “small”
+  Look at ‘phase’ and pick the matching case
+    When it is ‘menu’ (‘phase’)
+      Do ‘start’
+    When it is ‘playing’ (‘phase’) with ‘level’, and ‘level’ is more than 3
+      Do ‘boss’
+    In any other case
+  If the result of ‘first’ from ‘ships’ turns out to be ‘some’ with ‘ship’
+    Tell ‘ship’ to do ‘fly’
+  Remember ‘list’: a list of 1, 2 and 3
+  Remember ‘ship’: a new ‘ship’ with ‘hull’: 3 and ‘name’: “Ada”
+  How to do ‘add’, using ‘a’ and ‘b’
+    The answer is ‘a’ plus ‘b’
+  Finish, and hand back ‘sum’
+When the program starts
+  Tell the result of ‘add systems’ from the result of ‘new’ from ‘app’ using ‘update’ and ‘total’ to do ‘run’

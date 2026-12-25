@@ -1,0 +1,28 @@
+Remember ‘player’: details (‘x’: 10 and ‘y’: 20)
+Remember ‘score’: 0
+Runs once.
+When the game starts
+  Set ‘image’ to the picture “hero.png”
+Every frame (many times a second)
+  If the player is holding “right”
+    Raise ‘x’ of ‘player’ by 200 times the time since the last frame
+  Otherwise, if ‘score’ is not 3 and ‘paused’ is off or missing
+    Raise ‘score’ by 1
+  Otherwise
+    Finish here
+  Repeat 10 times, counting with ‘i’
+    Write ‘i’ in the log
+  For each ‘i’ and ‘enemy’ in ‘enemies’
+    Tell ‘enemy’ to do ‘move’, using the time since the last frame
+  Keep repeating while ‘score’ is less than 5
+    Raise ‘score’ by 1
+  Do this, then repeat until ‘score’ is 0
+    Lower ‘score’ by 1
+How to do ‘hit’, using ‘part’
+  Remember ‘humanoid’: the piece named “Humanoid” in ‘parent’ of ‘part’
+  Add ‘humanoid’ to ‘hits’
+  Write “Hello” followed by ‘name’ of ‘player’ in the log
+  Finish, and hand back the size of ‘hits’
+When ‘touched’ (‘parent’) happens
+  Do ‘hit’, using ‘other’
+  Wait 2 seconds

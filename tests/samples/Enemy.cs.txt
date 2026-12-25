@@ -1,0 +1,50 @@
+Bring in UnityEngine
+Bring in System.Collections
+Everything in the group ‘game’
+  Follows the player around.
+  Blueprint for ‘enemy’, based on an object in the game
+    Remember ‘move speed’: 3.5 (you can tune this in the game engine)
+    Remember ‘health’: 50
+    Remember ‘target’ (‘transform’)
+    ‘is dead’ is always worked out from: ‘health’ is 0 or less
+    Remember ‘score’ (a number)
+    The choices for ‘mood’: ‘calm’ and ‘angry’
+    When this first appears in the game
+      Set ‘target’ to ‘transform’ of the object tagged “Player”
+      Start this alongside everything else: the result of ‘patrol’ using 2
+    Every frame (many times a second)
+      If there is no ‘target’
+        Finish here
+      Remember ‘distance’: the distance between ‘position’ of ‘transform’ and ‘position’ of ‘target’
+      If ‘distance’ is less than 10 and ‘is dead’ is off or missing
+        Set ‘position’ of ‘transform’ to a step from ‘position’ of ‘transform’ towards ‘position’ of ‘target’, no longer than ‘move speed’ times the time since the last frame
+      Otherwise, if the player just pressed “space”
+        Raise ‘health’ by 1
+      Otherwise
+        Write “Lost the player” in the log
+    How to do ‘take damage’, using ‘amount’
+      Lower ‘health’ by ‘amount’
+      For each ‘item’ in ‘inventory’
+        Do ‘drop’, using ‘item’
+      Repeat 10 times, counting with ‘i’
+        Put a new copy of ‘coin prefab’ into the game at ‘position’ of ‘transform’
+      Look at ‘mood’ and pick the matching case
+        When it is ‘calm’ (‘mood’)
+          Set ‘mood’ to ‘angry’ (‘mood’)
+        In any other case
+      Try this, in case it goes wrong
+        Do ‘save’
+      If it goes wrong
+        Write ‘e’ in the log
+      Either way, afterwards
+        Do ‘close’
+      Keep repeating while ‘health’ is more than 0
+        Lower ‘health’ by 1
+      If ‘is dead’ is on or present
+        Remove this one from the game
+    When something touches this, using ‘collision’
+      Remember ‘rb’: its ‘rigidbody 2D’ part
+      Remember ‘mood2’: “ok” if ‘health’ is more than 10, otherwise “weak”
+      Stop with an error: a new ‘exception’ with “boom”
+    How to do ‘patrol’, using ‘seconds’
+      Wait ‘seconds’ seconds

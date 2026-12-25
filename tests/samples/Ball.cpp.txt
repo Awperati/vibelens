@@ -1,0 +1,36 @@
+Bring in iostream
+Bring in Ball.h
+Never changes – ‘max balls’: 10
+Blueprint for ‘ball’, based on an object in the game
+  Remember ‘speed’: 3.0
+  When a new one is made, using ‘x’
+    Remember the ‘x’ it was given
+    Do ‘reset’
+  Every frame (many times a second)
+    Raise ‘x’ of ‘position’ by ‘speed’ times the time since the last frame
+    If ‘x’ of ‘position’ is more than 100 or ‘visible’ is off or missing
+      Set ‘speed’ to the opposite of ‘speed’
+    Otherwise
+      Do ‘bounce’
+  Remember ‘x’ (a number)
+How to do ‘hits’, using ‘name’
+  Remember ‘total’: 0
+  Repeat ‘max balls’ times, counting with ‘i’
+    Raise ‘total’ by ‘i’
+  For each ‘b’ in ‘balls’
+    Tell ‘b’ to do ‘draw’
+  Write “Total:” and ‘total’ in the log
+  Remember ‘p’: nothing
+  Forget ‘p’
+  Remember ‘ball’: a new ‘ball’ with 3
+  Look at ‘total’ and pick the matching case
+    When it is 1
+      Do ‘go’
+    In any other case
+      Do ‘stop’
+  Do this, then repeat while ‘total’ is more than 0
+    Lower ‘total’ by 1
+  Finish, and hand back ‘total’
+When the program starts
+  Remember ‘b’: a new ‘ball’ with 2
+  Finish, and hand back 0

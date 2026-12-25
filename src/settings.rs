@@ -1,0 +1,202 @@
+//! Choices that belong to the person, not to a project. Kept in one file on this computer.
+
+use crate::ai::Ai;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AccountKind {
+    GitHub,
+    HuggingFace,
+    /// A name on this computer, with no website behind it.
+    Local,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Account {
+    pub kind: AccountKind,
+    pub name: String,
+}
+
+impl Account {
+    pub fn new(kind: AccountKind, name: &str) -> Self {
+        Self { kind, name: name.trim().to_string() }
+    }
+
+    fn id(&self) -> String {
+        let kind = match self.kind {
+            AccountKind::GitHub => "github",
+            AccountKind::HuggingFace => "huggingface",
+            AccountKind::Local => "local",
+        };
+        format!("{kind}:{}", self.name)
+    }
+}
+
+/// What one person picked. Everyone who uses this computer can have their own.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Prefs {
+    /// A code from `locales/`, or the name of any other language.
+    pub language: String,
+    #[serde(default)]
+    pub ai: Option<Ai>,
+    /// The first question, "which AI?", has been answered. "None" is an answer too.
+    #[serde(default)]
+    pub asked: bool,
+    #[serde(default)]
+    pub dark: Option<bool>,
+    #[serde(default)]
+    pub folder: Option<PathBuf>,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        let system = sys_locale::get_locale().unwrap_or_default().to_lowercase();
+        let code = system.split(['-', '_']).next().unwrap_or("en").to_string();
+        let language = if crate::words::built_in().contains_key(&code) { code } else { "en".into() };
+        Self { language, ai: None, asked: false, dark: None, folder: None }
+    }
+}
+
+impl Prefs {
+    /// The language's own name, for telling an AI which one to write in.
+    pub fn language_name(&self) -> String {
+        crate::words::built_in().get(&self.language).map_or(self.language.clone(), |b| b.name.clone())
+    }
+
+    /// Buttons and offline sentences fall back to English for languages without a phrasebook.
+    pub fn book(&self) -> &'static crate::words::Phrasebook {
+        crate::words::built_in().get(&self.language).unwrap_or_else(|| crate::words::english())
+    }
+}
+
+const GUEST: &str = "guest";
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Settings {
+    /// Who is using VibeLens now. `None` means no account.
+    #[serde(default)]
+    pub account: Option<Account>,
+    #[serde(default)]
+    pub accounts: Vec<Account>,
+    #[serde(default)]
+    pub prefs: BTreeMap<String, Prefs>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { account: None, accounts: vec![], prefs: BTreeMap::from([(GUEST.to_string(), Prefs::default())]) }
+    }
+}
+
+impl Settings {
+    fn id(&self) -> String {
+        self.account.as_ref().map_or(GUEST.into(), Account::id)
+    }
+
+    pub fn prefs(&self) -> Prefs {
+        self.prefs.get(&self.id()).cloned().unwrap_or_default()
+    }
+
+    pub fn prefs_mut(&mut self) -> &mut Prefs {
+        self.prefs.entry(self.id()).or_default()
+    }
+
+    /// Someone new starts with the settings that were in use, so nothing is asked twice.
+    pub fn sign_in(&mut self, who: Account) {
+        let now = self.prefs();
+        self.prefs.entry(who.id()).or_insert(now);
+        if !self.accounts.contains(&who) {
+            self.accounts.push(who.clone());
+        }
+        self.account = Some(who);
+    }
+
+    pub fn sign_out(&mut self) {
+        self.account = None;
+    }
+
+    /// Removes an account and everything kept for it, keys included.
+    pub fn forget(&mut self, who: &Account) {
+        self.accounts.retain(|a| a != who);
+        self.prefs.remove(&who.id());
+        if self.account.as_ref() == Some(who) {
+            self.account = None;
+        }
+    }
+}
+
+/// `VIBELENS_CONFIG` moves the settings, for tests and portable installs.
+pub fn folder() -> Option<PathBuf> {
+    std::env::var_os("VIBELENS_CONFIG").map(PathBuf::from).or_else(|| Some(dirs::config_dir()?.join("vibelens")))
+}
+
+fn path() -> Result<PathBuf, String> {
+    Ok(folder().ok_or("this computer has no settings folder")?.join("settings.json"))
+}
+
+pub fn modified() -> Option<SystemTime> {
+    fs::metadata(path().ok()?).ok()?.modified().ok()
+}
+
+pub fn load() -> Result<Settings, String> {
+    match fs::read_to_string(path()?) {
+        Ok(t) => serde_json::from_str(&t).map_err(|e| format!("settings.json: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
+        Err(e) => Err(format!("settings.json: {e}")),
+    }
+}
+
+/// Loads, changes and saves the settings while no one else can touch them. The window and
+/// `vibelens setup` may both be running.
+pub fn change(edit: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
+    let fail = |e: std::io::Error| format!("settings.json: {e}");
+    let path = path()?;
+    let dir = path.parent().ok_or("no settings folder")?;
+    fs::create_dir_all(dir).map_err(fail)?;
+    let lock = File::create(dir.join(".lock")).map_err(fail)?;
+    lock.lock().map_err(fail)?;
+    let mut settings = load()?;
+    edit(&mut settings);
+    let fresh = dir.join(".settings.new");
+    let _ = fs::remove_file(&fresh);
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        // There may be keys inside, so only the owner may read it.
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&fresh).map_err(fail)?;
+    file.write_all(serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?.as_bytes()).map_err(fail)?;
+    file.sync_all().map_err(fail)?;
+    fs::rename(&fresh, &path).map_err(fail)?;
+    Ok(settings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accounts_keep_their_own_choices() {
+        let mut s = Settings::default();
+        s.prefs_mut().language = "es".into();
+        let ada = Account::new(AccountKind::Local, " Ada ");
+        s.sign_in(ada.clone());
+        assert_eq!(s.prefs().language, "es");
+        s.prefs_mut().language = "ja".into();
+        s.sign_out();
+        assert_eq!(s.prefs().language, "es");
+        s.sign_in(ada.clone());
+        assert_eq!(s.prefs().language, "ja");
+        s.forget(&ada);
+        assert_eq!((s.account.is_none(), s.accounts.len(), s.prefs.len()), (true, 0, 1));
+    }
+}

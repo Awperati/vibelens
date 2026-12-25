@@ -1,0 +1,14 @@
+What anything called ‘item’ must have
+  Remember ‘name’ (text)
+  Remember ‘price’ (a number)
+Give a kind of value its own name: ‘id’
+The choices for ‘rarity’: ‘common’ and ‘rare’
+Blueprint for ‘shop’
+  Remember ‘items’: an empty list
+  When a new one is made, using ‘owner’
+  How to do ‘buy’, using ‘item’ and ‘gold’
+    If ‘gold’ is less than ‘price’ of ‘item’
+      Finish, and hand back no
+    Add ‘item’ to ‘items’
+    Finish, and hand back yes
+Remember ‘shop’: a new ‘shop’ with “Mara”

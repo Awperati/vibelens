@@ -1,0 +1,51 @@
+A tiny snake game.
+Bring in ‘pygame’
+Bring in ‘randint’ and ‘choice’ from ‘random’
+Never changes – ‘width’: 640
+Remember ‘snake’: a list of a list of 5 and 5
+Remember ‘scores’: details (“ana”: 3 and “bo”: 5)
+Blueprint for ‘snake’, based on a picture in the game
+  The snake itself.
+  When a new one is made, using ‘x’ and ‘y’
+    Do the normal setup it is based on
+    Remember the ‘x’ it was given
+    Set ‘alive’ to yes
+  How to do ‘grow’, using ‘amount’
+    Raise ‘length’ by ‘amount’
+    Finish, and hand back ‘length’
+How to do ‘area’
+  Finish, and hand back ‘w’ times ‘h’
+When the program starts
+  Use the shared ‘running’, not a private copy
+  Set ‘running’ to yes
+  Keep repeating while ‘running’ is on or present
+    For each ‘event’ in everything the player just did
+      If ‘type’ of ‘event’ is ‘quit’ of ‘pygame’
+        Set ‘running’ to no
+      Otherwise, if ‘type’ of ‘event’ is ‘keydown’ of ‘pygame’ and ‘key’ of ‘event’ is not “UP”
+        Add a random number between 1 and 6 to ‘snake’
+    Repeat 3 times, counting with ‘i’
+      Write “round ‘i’” in the log
+    For each ‘i’ and ‘part’ in ‘snake’
+      Do ‘draw’, using ‘part’ and ‘color’: “red”
+    Try this, in case it goes wrong
+      Do ‘load’
+    If it goes wrong
+      Stop with an error: a new ‘runtime error’ with “bad save”
+    Either way, afterwards
+      Do ‘close’
+    While using the result of ‘open’ using “save.txt”, called ‘f’ here
+      Set ‘data’ to the result of ‘read’ from ‘f’
+    If ‘part’ is in ‘snake’ and it is not the case that ‘width’ divided by 2, rounded down is more than 3
+      Do nothing
+    Make sure that ‘width’ is more than 0
+    Set ‘doubled’ to a list made of ‘n’ times 2, for each ‘n’ in ‘snake’, only if ‘n’ is more than 1
+    Set ‘a’ and ‘b’ to 1 and 2
+    How to do ‘pick’, using ‘n’
+      The answer is ‘n’ plus 1
+    Set ‘speed’ to 5 if ‘running’ is on or present, otherwise 0
+    Wait 0.5 seconds
+    Show the finished picture on the screen
+    Forget item 0 of ‘snake’
+When this file is started directly
+  Do ‘main’
