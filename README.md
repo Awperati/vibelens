@@ -25,7 +25,7 @@ The first screen asks which AI should explain your code. Then open your project'
 
 On a Mac you can [build it yourself](#building).
 
-On Windows and Linux, VibeLens updates itself. It looks for a new [release](https://github.com/Awperati/vibelens/releases) when it starts and every six hours, checks the download, and uses it from the next start. Untick "Update by itself" on the first page to stop that. Version 0.1.0 cannot do this yet, so get the next one by hand. On Android you install new versions yourself.
+On Windows and Linux, VibeLens updates itself. It looks for a new [release](https://github.com/Awperati/vibelens/releases) when it starts and every six hours, and uses it from the next start. It only accepts files signed with a key that is kept off GitHub. Untick "Update by itself" on the first page to stop that. Version 0.1.0 cannot do this yet, so get the next one by hand. On Android you install new versions yourself.
 
 ## Choosing an AI
 

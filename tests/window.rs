@@ -179,7 +179,8 @@ fn from_first_launch_to_an_accepted_change() {
     h.run_steps(20);
     assert!(vibelens::settings::load().unwrap().prefs().quality);
     picture(&mut h, "4-glow");
-    h.get_all_by_label("Treasure").last().unwrap().click();
+    // Everything floats, so a file may be in front of the middle of its topic just now.
+    h.get_all_by_label("Treasure").last().unwrap().click_accesskit();
     see(&mut h, "Connected to");
     h.run_steps(20);
     picture(&mut h, "4-glow-near");

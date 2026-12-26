@@ -1,5 +1,6 @@
 # Builds the downloads for a version. Push a tag such as v0.1.0 to start it.
-# The release stays a draft until a person has tried the files and publishes it.
+# The release stays a draft until its owner has tried the files. `vibelens-sign release` on the
+# owner's computer then signs and publishes them. The signing key is never on GitHub.
 name: Release
 
 on:
@@ -22,6 +23,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: test "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" = "$GITHUB_REF_NAME"
+      # Without the public key, the copies in this release could never update themselves.
+      - run: test -s signing/key.pub
       - run: cargo build --locked --release
       - name: Pack
         run: |
@@ -88,6 +91,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # For GitHub's proof of what the files were built from, which is checked before signing.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -95,6 +101,9 @@ jobs:
       - run: |
           mkdir out && mv files/{linux,windows,android}/* out/
           (cd out && sha256sum VibeLens-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+      - uses: actions/attest-build-provenance@v4
+        with: { subject-path: "out/VibeLens-*" }
+      - run: |
           gh release create "$GITHUB_REF_NAME" out/* --draft --verify-tag --title "VibeLens ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/${GITHUB_REF_NAME#v}.md"
         env:
           GH_TOKEN: ${{ github.token }}
