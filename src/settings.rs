@@ -153,9 +153,24 @@ impl Settings {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests run side by side, and each has settings of its own.
+    pub(crate) static TEST_FOLDER: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 /// `VIBELENS_CONFIG` moves the settings, for tests and portable installs.
 pub fn folder() -> Option<PathBuf> {
-    std::env::var_os("VIBELENS_CONFIG").map(PathBuf::from).or_else(|| Some(dirs::config_dir()?.join("vibelens")))
+    #[cfg(test)]
+    if let Some(f) = TEST_FOLDER.with_borrow(Clone::clone) {
+        return Some(f);
+    }
+    let own = || match cfg!(test) {
+        // Tests never touch the settings of whoever runs them.
+        true => Some(std::env::temp_dir().join("vibelens-tests")),
+        false => Some(dirs::config_dir()?.join("vibelens")),
+    };
+    std::env::var_os("VIBELENS_CONFIG").map(PathBuf::from).or_else(own)
 }
 
 fn path(name: &str) -> Result<PathBuf, String> {
@@ -172,10 +187,49 @@ pub fn load() -> Result<Settings, String> {
     load_file(SETTINGS)
 }
 
+/// Settings that cannot be understood are kept under another name, because every later choice
+/// would fail as well. Gives that name.
+pub fn load_or_set_aside() -> Result<(Settings, Option<PathBuf>), String> {
+    let path = path(SETTINGS)?;
+    let text = match fs::read(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Settings::default(), None)),
+        Err(e) => return Err(format!("{SETTINGS}: {e}")),
+    };
+    if let Ok(s) = serde_json::from_slice(&text) {
+        return Ok((s, None));
+    }
+    let free = (1..).map(|n| path.with_file_name(format!("settings-damaged-{n}.json"))).find(|p| !p.exists());
+    let aside = free.ok_or(SETTINGS)?;
+    fs::rename(&path, &aside).map_err(|e| format!("{SETTINGS}: {e}"))?;
+    Ok((Settings::default(), Some(aside)))
+}
+
 /// Loads, changes and saves the settings while no one else can touch them. The window and
 /// `vibelens setup` may both be running.
 pub fn change(edit: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
     change_file(SETTINGS, edit)
+}
+
+/// Known only to this computer. It proves that a request was written here.
+pub(crate) fn secret() -> &'static str {
+    #[derive(Default, Serialize, Deserialize)]
+    struct Secret(String);
+    static SECRET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SECRET.get_or_init(|| {
+        if cfg!(test) {
+            return "test".into();
+        }
+        let mut bytes = [0u8; 32];
+        // Without chance there is no secret, and then nothing counts as written here.
+        let fresh = getrandom::fill(&mut bytes).map(|()| crate::account::base64url(&bytes)).unwrap_or_default();
+        let kept = change_file("flag-secret.json", |s: &mut Secret| {
+            if s.0.is_empty() {
+                s.0 = fresh.clone();
+            }
+        });
+        kept.map_or(fresh, |s| s.0)
+    })
 }
 
 pub(crate) fn load_file<T: DeserializeOwned + Default>(name: &str) -> Result<T, String> {

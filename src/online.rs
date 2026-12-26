@@ -1,10 +1,10 @@
-//! A project that stays on GitHub. Its files are listed and read over the internet and kept in
+//! A project that stays on GitHub or GitLab. Its files are listed and read over the internet and kept in
 //! memory only. What is stored on this computer is a small folder with its flags and words.
 //! The project itself is downloaded when a change has to be saved.
 
 use crate::ai::web;
 use crate::store::{Project, is_listed};
-use crate::{github, settings};
+use crate::{github, gitlab, settings};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
@@ -20,15 +20,19 @@ const PATIENCE_FOR_ALL: Duration = Duration::from_secs(120);
 /// Larger projects are not read as a whole.
 const MOST_AT_ONCE: u64 = 150_000_000;
 const KEPT: usize = 80_000_000;
+/// The most files of a project that are shown.
+const MOST: usize = 5000;
+/// Larger files are not shown.
+pub(crate) const LARGEST: u64 = 2_000_000;
 
-/// What is known about a project on GitHub without having it.
+/// What is known about a project without having it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Online {
-    /// `owner/name`.
+    /// `owner/name`, or `gitlab.com/group/name`.
     pub repo: String,
     /// The exact state that is shown, so every file belongs to the same one.
     pub version: String,
-    /// Each file that can be shown, and its size.
+    /// Each file that can be shown, and its size. 0 if that is not known.
     pub files: BTreeMap<String, u64>,
 }
 
@@ -42,7 +46,7 @@ pub(crate) fn at(root: &Path) -> Option<Online> {
         return None;
     }
     let list = std::fs::read_to_string(root.join(".vibelens").join(LIST)).ok()?;
-    serde_json::from_str::<Online>(&list).ok().filter(|o| github::is_name(&o.repo))
+    serde_json::from_str::<Online>(&list).ok().filter(|o| github::is_project(&o.repo))
 }
 
 // -------------------------------------------------------------------- the key
@@ -81,11 +85,18 @@ fn with_key<T>(ask: impl Fn(Option<&str>) -> Result<T, String>) -> Result<T, Str
 
 /// Gets the list of files and gives the small folder that stands for the project.
 pub fn open(repo: &str) -> Result<PathBuf, String> {
-    if !github::is_name(repo) {
+    if !github::is_project(repo) {
         return Err(format!("{repo} is not the name of a project"));
     }
-    let online = with_key(|k| list(github::API, repo, k))?;
-    let folder = home().ok_or("no settings folder")?.join(repo);
+    let online = match gitlab::path(repo) {
+        Some(path) => {
+            let version = gitlab::latest(gitlab::API, path)?;
+            let files = gitlab::files(gitlab::API, path, &version, MOST)?;
+            Online { repo: repo.into(), version, files }
+        }
+        None => with_key(|k| list(github::API, repo, k))?,
+    };
+    let folder = repo.split('/').fold(home().ok_or("no settings folder")?, |at, part| at.join(part));
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     Project { root: folder.clone(), online: None }.change(LIST, |o: &mut Online| {
         *o = online;
@@ -94,11 +105,15 @@ pub fn open(repo: &str) -> Result<PathBuf, String> {
     Ok(folder)
 }
 
-/// Whether there was something newer on GitHub.
+/// Whether there was something newer online.
 pub fn refresh(root: &Path) -> Result<bool, String> {
     let root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
     let Some(old) = at(&root) else { return Ok(false) };
-    if with_key(|k| latest(github::API, &old.repo, k))? == old.version {
+    let now = match gitlab::path(&old.repo) {
+        Some(path) => gitlab::latest(gitlab::API, path)?,
+        None => with_key(|k| latest(github::API, &old.repo, k))?,
+    };
+    if now == old.version {
         return Ok(false);
     }
     open(&old.repo).map(|_| true)
@@ -111,7 +126,6 @@ fn latest(api: &str, repo: &str, key: Option<&str>) -> Result<String, String> {
 }
 
 fn list(api: &str, repo: &str, key: Option<&str>) -> Result<Online, String> {
-    const MOST: usize = 5000;
     let version = latest(api, repo, key)?;
     let tree = github::get(&format!("{api}/repos/{repo}/git/trees/{version}?recursive=1"), key)?;
     let files = tree["tree"]
@@ -168,29 +182,48 @@ impl Online {
         if !self.files.contains_key(file) {
             return Err(format!("{file} is not in this project"));
         }
-        let text = with_key(|k| self.fetch(RAW, file, k))?;
+        let text = match gitlab::path(&self.repo) {
+            Some(path) => self.fetch(&gitlab::file(gitlab::API, path, &self.version, file), file, None)?,
+            None => with_key(|k| self.fetch(&self.raw(RAW, file), file, k))?,
+        };
         self.keep(file, &text);
         Ok(text)
     }
 
-    fn fetch(&self, raw: &str, file: &str, key: Option<&str>) -> Result<String, String> {
+    /// Where the project is, as people call it.
+    pub fn site(&self) -> &'static str {
+        if gitlab::path(&self.repo).is_some() { gitlab::NAME } else { "GitHub" }
+    }
+
+    fn raw(&self, raw: &str, file: &str) -> String {
         let path: Vec<String> = file.split('/').map(crate::account::encode).collect();
-        let bytes = ask(&format!("{raw}/{}/{}/{}", self.repo, self.version, path.join("/")), key, PATIENCE)?
-            .read_to_vec()
-            .map_err(|e| format!("GitHub: {e}"))?;
+        format!("{raw}/{}/{}/{}", self.repo, self.version, path.join("/"))
+    }
+
+    fn fetch(&self, address: &str, file: &str, key: Option<&str>) -> Result<String, String> {
+        let mut bytes = vec![];
+        let body = ask(self.site(), address, key, PATIENCE)?.into_with_config().limit(u64::MAX).reader();
+        body.take(LARGEST + 1).read_to_end(&mut bytes).map_err(|e| format!("{}: {e}", self.site()))?;
+        if bytes.len() as u64 > LARGEST {
+            return Err(format!("{file} is larger than 2 MB"));
+        }
         String::from_utf8(bytes).map_err(|_| format!("{file} is not text"))
     }
 
     /// Reads every file once, in one go, without writing anything to disk.
     pub fn texts(&self, largest: u64, each: impl FnMut(&str, &str)) -> Result<(), String> {
-        let packed = with_key(|k| {
-            ask(&format!("{}/repos/{}/tarball/{}", github::API, self.repo, self.version), k, PATIENCE_FOR_ALL)
-        })?;
+        let packed = match gitlab::path(&self.repo) {
+            Some(path) => ask(self.site(), &gitlab::archive(gitlab::API, path, &self.version), None, PATIENCE_FOR_ALL)?,
+            None => with_key(|k| {
+                let address = format!("{}/repos/{}/tarball/{}", github::API, self.repo, self.version);
+                ask(self.site(), &address, k, PATIENCE_FOR_ALL)
+            })?,
+        };
         self.unpack(packed.into_with_config().limit(MOST_AT_ONCE).reader(), largest, each)
     }
 
     fn unpack(&self, packed: impl Read, largest: u64, mut each: impl FnMut(&str, &str)) -> Result<(), String> {
-        let fail = |e: std::io::Error| format!("GitHub: {e}");
+        let fail = |e: std::io::Error| format!("{}: {e}", self.site());
         let mut all = tar::Archive::new(flate2::read::GzDecoder::new(packed).take(MOST_AT_ONCE * 4));
         for entry in all.entries().map_err(fail)? {
             let mut entry = entry.map_err(fail)?;
@@ -210,20 +243,20 @@ impl Online {
     }
 }
 
-fn ask(url: &str, key: Option<&str>, patience: Duration) -> Result<ureq::Body, String> {
+fn ask(site: &str, url: &str, key: Option<&str>, patience: Duration) -> Result<ureq::Body, String> {
     let mut ask = web(patience).get(url).header("User-Agent", "VibeLens");
     if let Some(k) = key {
         ask = ask.header("Authorization", format!("Bearer {k}"));
     }
-    let reply = ask.call().map_err(|e| format!("GitHub: {e}"))?;
+    let reply = ask.call().map_err(|e| format!("{site}: {e}"))?;
     let status = reply.status();
     if !status.is_success() {
-        return Err(format!("GitHub {}: {}", status.as_u16(), status.canonical_reason().unwrap_or("no reason given")));
+        return Err(format!("{site} {}: {}", status.as_u16(), status.canonical_reason().unwrap_or("no reason given")));
     }
     Ok(reply.into_body())
 }
 
-/// The project on this computer, downloaded now if it was still on GitHub.
+/// The project on this computer, downloaded now if it was only online so far.
 /// Flags and words come along.
 pub fn settled(project: &Project, stop: &AtomicBool) -> Result<Project, String> {
     let Some(o) = &project.online else { return Ok(project.clone()) };
@@ -260,7 +293,10 @@ mod tests {
     #[test]
     fn one_file_is_read_by_its_exact_version() {
         let (at, seen) = serve(vec!["x = 1\n".into()]);
-        assert_eq!(online().fetch(&at, "src/my app.py", Some("k1")).unwrap(), "x = 1\n");
+        assert_eq!(
+            online().fetch(&online().raw(&at, "src/my app.py"), "src/my app.py", Some("k1")).unwrap(),
+            "x = 1\n"
+        );
         let asked = seen.recv().unwrap();
         assert!(asked.starts_with("GET /a/one/abc123/src/my%20app.py "), "{asked}");
         assert!(asked.to_lowercase().contains("authorization: bearer k1"));
@@ -285,5 +321,28 @@ mod tests {
         assert!(o.has("src/my app.py") && !online().has("src/my app.py"));
         assert_eq!(o.text("src/my app.py").unwrap(), "x = 2\n");
         assert!(o.text("../secret").is_err());
+    }
+
+    #[test]
+    fn a_gitlab_project_is_listed_page_by_page() {
+        // Eight pages are asked for at once, and any of them can be answered first.
+        let page = r#"[{"type":"tree","path":"src","mode":"040000"},
+            {"type":"blob","mode":"100644","path":"src/my app.py"},
+            {"type":"blob","mode":"120000","path":"src/link.py"},
+            {"type":"blob","mode":"100644","path":"logo.png"}]"#;
+        let (at, seen) = serve(vec![page.into(); 8]);
+        let files = gitlab::files(&at, "a/b/one", "abc123", MOST).unwrap();
+        assert_eq!(files.into_iter().collect::<Vec<_>>(), [("src/my app.py".to_string(), 0)]);
+        let asked = seen.recv().unwrap();
+        assert!(asked.starts_with("GET /projects/a%2Fb%2Fone/repository/tree?ref=abc123&recursive=true"), "{asked}");
+
+        let o = Online { repo: "gitlab.com/a/b/one".into(), ..online() };
+        assert_eq!((o.site(), online().site()), ("GitLab", "GitHub"));
+        let (at, seen) = serve(vec!["x = 1\n".into(), "x".repeat(LARGEST as usize + 1)]);
+        let address = gitlab::file(&at, "a/b/one", "abc123", "src/my app.py");
+        assert_eq!(o.fetch(&address, "src/my app.py", None).unwrap(), "x = 1\n");
+        let asked = seen.recv().unwrap();
+        assert!(asked.starts_with("GET /projects/a%2Fb%2Fone/repository/files/src%2Fmy%20app.py/raw?ref=abc123 "));
+        assert!(o.fetch(&address, "src/my app.py", None).unwrap_err().contains("larger than 2 MB"));
     }
 }

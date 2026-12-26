@@ -48,6 +48,7 @@ impl App {
     }
 
     fn show_map(&mut self, spot: Option<Spot>) {
+        self.keep_typing();
         let from = self.file_here();
         self.at = None;
         self.fetching = None;
@@ -78,7 +79,12 @@ impl App {
                     self.plan();
                 }
             }
-            Screen::Welcome => self.screen = Screen::Main,
+            Screen::Welcome => {
+                self.stop_getting();
+                self.screen = Screen::Main;
+                // The language may be another one now.
+                self.plan();
+            }
             Screen::Main => match self.trail.pop() {
                 Some(Step::File(f)) => self.show_file(ctx, &f),
                 Some(Step::Map(spot)) => self.show_map(Some(spot)),

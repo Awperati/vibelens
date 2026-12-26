@@ -44,15 +44,16 @@ Each one has numbered steps on screen. If you would rather not do it yourself, p
 
 You can also go on without an AI. VibeLens then uses simple built-in sentences, which need no internet.
 
-## Projects on GitHub
+## Projects on GitHub and GitLab
 
-The first screen has a search box for GitHub. Type part of a name and pick a project. It opens straight from GitHub, without being downloaded. To get back to that screen, press the project's name at the top left.
+The first screen has a search box for GitHub and [GitLab](https://gitlab.com). Type part of a name, or paste an address, and pick a project. It opens straight from there, without being downloaded. To get back to that screen, press the project's name at the top left.
 
 - Public projects need no sign-in.
-- Private projects appear if this computer is already signed in to GitHub through the [GitHub CLI](https://cli.github.com) or Git. If not, press "Include my private projects" and follow the three steps.
+- Private projects on GitHub appear if this computer is already signed in to GitHub through the [GitHub CLI](https://cli.github.com) or Git. If not, press "Include my private projects" and follow the three steps.
+- On GitLab, only public projects on gitlab.com are found. A company's own GitLab server is not searched yet.
 - Files are fetched when you open them and kept in memory only. To find what is connected, the map reads all the code once, also in memory. Your flags, the translations and the list of files are kept in VibeLens's settings folder.
-- The project is downloaded only when you save a change or accept one, because the changed file needs a place. This needs [Git](https://git-scm.com/downloads). It goes to `VibeLens/owner/name` in your user folder, in its latest version and without its history. From then on VibeLens uses that copy and does not update it.
-- Changes you accept stay on your computer. VibeLens never uploads anything to GitHub.
+- The project is downloaded only when you save a change or accept one, because the changed file needs a place. This needs [Git](https://git-scm.com/downloads). It goes to `VibeLens/owner/name` in your user folder, or to `VibeLens/gitlab.com/group/name`, in its latest version and without its history. From then on VibeLens uses that copy and does not update it.
+- Changes you accept stay on your computer. VibeLens never uploads anything to GitHub or GitLab.
 - At most 5,000 files of a project are shown.
 
 ## Finding your way around
@@ -105,7 +106,7 @@ Then tell it: "Work on my VibeLens flags."
 | `list_flags`, `get_flag` | Read the flags you sent |
 | `propose_change` | Suggest new code for a flag. You still decide. |
 | `reply_to_flag`, `finish_flag` | Answer, or mark as finished |
-| `list_files`, `read_file`, `read_in_plain_words` | See the project the way you see it, also when it is only on GitHub |
+| `list_files`, `read_file`, `read_in_plain_words` | See the project the way you see it, also when it is only online |
 | `get_translation_task`, `save_translation` | Translate a file without using another AI |
 
 ## Languages
@@ -125,6 +126,7 @@ You do not need one. A local account is only a name that keeps your choices apar
 
 ## Good to know
 
+- What you type into the search box is sent to GitHub and GitLab. Your GitHub key is never sent to GitLab.
 - Looking for updates asks GitHub for the newest release. Nothing about you or your projects is sent.
 - With "Plain names" ticked, the file names of a project are sent to the AI you chose when you open it.
 - The code of each file you open is sent to the AI you chose. With a local AI it stays on your computer.

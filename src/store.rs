@@ -60,27 +60,103 @@ pub struct Flag {
     pub status: Status,
     #[serde(default)]
     pub messages: Vec<Message>,
-    /// Code that would replace `code`.
+    /// Code that would replace `code`. Empty when the part should go.
     #[serde(default)]
     pub proposal: Option<String>,
     pub created: u64,
+    /// What stood around the code. It tells copies of the same code apart.
+    #[serde(default)]
+    pub before: String,
+    #[serde(default)]
+    pub after: String,
+    /// Shows that the request was written on this computer. A project from the internet can
+    /// bring flags along, and an AI would take those for the person's own wishes.
+    #[serde(default)]
+    mark: String,
+    #[serde(skip)]
+    pub foreign: bool,
 }
 
+/// How much is remembered of what stands around a flag.
+const AROUND: usize = 80;
+
 impl Flag {
-    /// Where the flagged code is now, or `None` if it has changed.
+    /// Where the flagged code is now, or `None` if it has changed or could be in two places.
     pub fn locate(&self, source: &str) -> Option<Range<usize>> {
         if self.code.is_empty() {
             return None;
         }
-        let line_at = |byte: usize| source[..byte].matches('\n').count() + 1;
-        source
-            .match_indices(&self.code)
-            .map(|(i, m)| i..i + m.len())
-            .min_by_key(|r| line_at(r.start).abs_diff(self.start))
+        // `lives = 3` is not part of `lives = 30`.
+        let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let (first, last) = (word(self.code.chars().next()), word(self.code.chars().next_back()));
+        let whole = |r: &Range<usize>| {
+            !(first && word(source[..r.start].chars().next_back()) || last && word(source[r.end..].chars().next()))
+        };
+        let alike = |r: &Range<usize>| {
+            let before = source[..r.start].chars().rev().zip(self.before.chars().rev());
+            let after = source[r.end..].chars().zip(self.after.chars());
+            before.take_while(|(a, b)| a == b).count() + after.take_while(|(a, b)| a == b).count()
+        };
+        let mut found: Vec<(usize, usize, Range<usize>)> = vec![];
+        let (mut line, mut at) = (1, 0);
+        for (i, m) in source.match_indices(&self.code) {
+            line += source[at..i].matches('\n').count();
+            at = i;
+            let r = i..i + m.len();
+            if whole(&r) {
+                found.push((alike(&r), line.abs_diff(self.start), r));
+            }
+        }
+        // Small differences around it say little. Then the nearest one counts.
+        const LITTLE: usize = 12;
+        let best = found.iter().map(|f| f.0).max()?;
+        found.retain(|f| f.0 + LITTLE >= best);
+        let near = found.iter().map(|f| f.1).min()?;
+        found.retain(|f| f.1 == near);
+        let best = found.iter().map(|f| f.0).max()?;
+        found.retain(|f| f.0 == best);
+        (found.len() == 1).then(|| found.remove(0).2)
+    }
+
+    /// Everything an AI is told as the person's own words, sealed with this computer's secret.
+    fn seal(&self) -> String {
+        use sha2::Digest;
+        let mut all = sha2::Sha256::new();
+        let mut add = |t: &str| {
+            all.update((t.len() as u64).to_le_bytes());
+            all.update(t.as_bytes());
+        };
+        add(crate::settings::secret());
+        add(&self.id.to_string());
+        for t in [&self.file, &self.code, &self.prompt] {
+            add(t);
+        }
+        for m in &self.messages {
+            add(&m.from);
+            add(&m.text);
+        }
+        all.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// Requests from elsewhere are drafts, until someone here has read and sent them.
+    fn checked(mut self) -> Self {
+        if self.status != Status::Done && self.mark != self.seal() {
+            self.foreign = true;
+            self.status = Status::Draft;
+            self.proposal = None;
+        }
+        self
+    }
+
+    /// Names the suggestion, so that nobody accepts another one than they were shown.
+    pub fn suggestion(&self) -> Option<String> {
+        use sha2::Digest;
+        let sum = sha2::Sha256::digest(self.proposal.as_ref()?.as_bytes());
+        Some(sum.iter().take(12).map(|b| format!("{b:02x}")).collect())
     }
 
     /// The suggestion is now in the file.
-    pub fn finish_with(&mut self, code: String) {
+    fn finish_with(&mut self, code: String) {
         self.end = self.start + code.matches('\n').count();
         self.code = code;
         self.proposal = None;
@@ -89,10 +165,13 @@ impl Flag {
 
     /// Makes room for a new request. What was asked before stays readable above it.
     pub fn reopen(&mut self) {
+        // Without an answer to this request, the last message belongs to an older one.
+        let unanswered = matches!(self.status, Status::Waiting | Status::Working);
         self.proposal = None;
         self.status = Status::Draft;
         if !self.prompt.is_empty() {
-            let at = self.messages.len().saturating_sub(1);
+            let answered = !unanswered && self.messages.last().is_some_and(|m| m.from != "you");
+            let at = self.messages.len() - usize::from(answered);
             self.messages.insert(at, Message { from: "you".into(), text: std::mem::take(&mut self.prompt) });
         }
     }
@@ -102,6 +181,27 @@ impl Flag {
 struct FlagFile {
     next_id: u32,
     flags: Vec<Flag>,
+}
+
+impl FlagFile {
+    /// A suggestion was taken. The flags below it move along with their code.
+    fn finish(&mut self, id: u32, source: &str, placed: &Placed) {
+        let Some(at) = self.flags.iter().position(|f| f.id == id) else { return };
+        let code = placed.text[placed.new.clone()].to_string();
+        let lines = |t: &str| t.matches('\n').count();
+        let start = lines(&source[..placed.old.start]) + 1;
+        let end = start + lines(&source[placed.old.clone()]);
+        let (less, more) = (lines(source), lines(&placed.text));
+        let file = self.flags[at].file.clone();
+        for f in self.flags.iter_mut().filter(|f| f.id != id && f.file == file && f.start > end) {
+            f.start = (f.start + more).saturating_sub(less).max(1);
+            f.end = (f.end + more).saturating_sub(less).max(f.start);
+        }
+        let f = &mut self.flags[at];
+        f.start = start;
+        f.finish_with(code);
+        f.mark = f.seal();
+    }
 }
 
 /// The plain words for one segment, written by an AI.
@@ -136,7 +236,7 @@ const SKIP: &[&str] = &[
     "DerivedDataCache",
 ];
 
-/// Whether a path on GitHub would be shown if the project were on this computer.
+/// Whether a path online would be shown if the project were on this computer.
 pub(crate) fn is_listed(path: &str) -> bool {
     let mut parts: Vec<&str> = path.split('/').collect();
     let name = parts.pop().unwrap_or("");
@@ -148,7 +248,7 @@ pub(crate) fn is_listed(path: &str) -> bool {
 #[derive(Clone, Debug)]
 pub struct Project {
     pub root: PathBuf,
-    /// Set while the project is only read from GitHub.
+    /// Set while the project is only read from GitHub or GitLab.
     pub online: Option<Arc<Online>>,
 }
 
@@ -214,8 +314,27 @@ impl Project {
         Ok(full)
     }
 
+    /// Where to write a file. One that was deleted in the meantime gets its folders back.
+    fn place(&self, file: &str) -> Result<PathBuf> {
+        let wrong = self.path(file);
+        let full = self.root.join(file);
+        // A link that leads nowhere is there, so it does not count as missing.
+        let missing = |p: &Path| fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        let inside = Path::new(file).components().all(|c| matches!(c, Component::Normal(_)));
+        if wrong.is_ok() || !inside || !missing(&full) {
+            return wrong;
+        }
+        let there = full.ancestors().skip(1).find(|p| !missing(p)).ok_or("lost")?;
+        if !fs::canonicalize(there).is_ok_and(|p| p.starts_with(&self.root)) {
+            return wrong;
+        }
+        let folder = full.parent().ok_or("lost")?;
+        fs::create_dir_all(folder).map_err(|e| format!("{file}: {e}"))?;
+        Ok(full)
+    }
+
     pub fn read(&self, file: &str) -> Result<String> {
-        const LARGEST: u64 = 2_000_000;
+        use crate::online::LARGEST;
         if let Some(o) = &self.online {
             if o.files.get(file).is_some_and(|s| *s > LARGEST) {
                 return Err(format!("{file} is larger than 2 MB"));
@@ -230,10 +349,11 @@ impl Project {
     }
 
     pub fn write(&self, file: &str, text: &str) -> Result<()> {
-        if self.online.is_some() {
-            return Err("this project is still on GitHub".into());
+        if let Some(o) = &self.online {
+            return Err(format!("this project is still on {}", o.site()));
         }
-        fs::write(self.path(file)?, text).map_err(|e| format!("{file}: {e}"))
+        let path = self.place(file)?;
+        replace(&path, text.as_bytes()).map_err(|e| format!("{file}: {e}"))
     }
 
     pub fn modified(&self, file: &str) -> Option<SystemTime> {
@@ -254,6 +374,10 @@ impl Project {
     }
 
     pub(crate) fn load<T: DeserializeOwned + Default>(&self, name: &str) -> Result<T> {
+        // A project from the internet may hold links that lead out of it.
+        if is_link(&self.root.join(".vibelens")) || is_link(&self.data(name)) {
+            return Ok(T::default());
+        }
         match fs::read_to_string(self.data(name)) {
             Ok(t) => serde_json::from_str(&t).map_err(|e| format!(".vibelens/{name}: {e}")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
@@ -268,27 +392,35 @@ impl Project {
     {
         let dir = self.root.join(".vibelens");
         let fail = |e: std::io::Error| format!(".vibelens/{name}: {e}");
+        if is_link(&dir) {
+            return Err(".vibelens leads out of this project".into());
+        }
         fs::create_dir_all(&dir).map_err(fail)?;
-        let lock = File::create(dir.join(".lock")).map_err(fail)?;
+        let lock = dir.join(".lock");
+        if is_link(&lock) {
+            fs::remove_file(&lock).map_err(fail)?;
+        }
+        let lock = File::options().write(true).create(true).truncate(false).open(lock).map_err(fail)?;
         lock.lock().map_err(fail)?;
         let mut data: T = self.load(name)?;
         let out = edit(&mut data)?;
         let fresh = dir.join(format!(".{name}.new"));
-        let mut f = File::create(&fresh).map_err(fail)?;
-        f.write_all(serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?.as_bytes()).map_err(fail)?;
-        f.sync_all().map_err(fail)?;
+        write_new(&fresh, serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?.as_bytes()).map_err(fail)?;
         fs::rename(&fresh, self.data(name)).map_err(fail)?;
         Ok(out)
     }
 
     pub fn flags(&self) -> Result<Vec<Flag>> {
-        self.load::<FlagFile>("flags.json").map(|f| f.flags)
+        Ok(self.load::<FlagFile>("flags.json")?.flags.into_iter().map(Flag::checked).collect())
     }
 
-    pub fn add_flag(&self, file: &str, start: usize, end: usize, code: &str) -> Result<Flag> {
+    /// Flags the part `at` of a file, which is on the lines from `start` to `end`.
+    pub fn add_flag(&self, file: &str, start: usize, end: usize, source: &str, at: Range<usize>) -> Result<Flag> {
+        let code = source.get(at.clone()).ok_or("lost")?;
+        let before: Vec<char> = source[..at.start].chars().rev().take(AROUND).collect();
         self.change("flags.json", |f: &mut FlagFile| {
             f.next_id = f.next_id.max(f.flags.iter().map(|x| x.id).max().unwrap_or(0)) + 1;
-            let flag = Flag {
+            let mut flag = Flag {
                 id: f.next_id,
                 file: file.to_string(),
                 start,
@@ -299,7 +431,12 @@ impl Project {
                 messages: vec![],
                 proposal: None,
                 created: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+                before: before.iter().rev().collect(),
+                after: source[at.end..].chars().take(AROUND).collect(),
+                mark: String::new(),
+                foreign: false,
             };
+            flag.mark = flag.seal();
             f.flags.push(flag.clone());
             Ok(flag)
         })
@@ -308,8 +445,41 @@ impl Project {
     pub fn edit_flag(&self, id: u32, edit: impl FnOnce(&mut Flag) -> Result<()>) -> Result<Flag> {
         self.change("flags.json", |f: &mut FlagFile| {
             let flag = f.flags.iter_mut().find(|x| x.id == id).ok_or(format!("There is no flag {id}"))?;
-            edit(flag)?;
-            Ok(flag.clone())
+            let before = flag.clone().checked();
+            let mut now = before.clone();
+            edit(&mut now)?;
+            // Whoever changes a flag from elsewhere has seen it. From then on it is their own.
+            if now != before {
+                now.foreign = false;
+                now.mark = now.seal();
+                *flag = now.clone();
+            }
+            Ok(now)
+        })
+    }
+
+    /// Puts a suggestion into its file. `wanted` is the one the person has seen: an AI may have
+    /// sent another one since.
+    pub fn accept(&self, id: u32, wanted: Option<&str>) -> Result<()> {
+        self.change("flags.json", |all: &mut FlagFile| {
+            let flag = all.flags.iter().find(|f| f.id == id).ok_or("lost")?.clone().checked();
+            let other = wanted.is_some_and(|w| Some(w) != flag.suggestion().as_deref());
+            if flag.status != Status::Proposed || other {
+                return Err("lost".into());
+            }
+            let source = self.read(&flag.file)?;
+            let placed = self.with_proposal(&flag, &source).ok_or("lost")?;
+            self.write(&flag.file, &placed.text)?;
+            all.finish(id, &source, &placed);
+            Ok(())
+        })
+    }
+
+    /// The same, when the window has already written the file.
+    pub fn finish_flag(&self, id: u32, source: &str, placed: &Placed) -> Result<()> {
+        self.change("flags.json", |all: &mut FlagFile| {
+            all.finish(id, source, placed);
+            Ok(())
         })
     }
 
@@ -321,7 +491,7 @@ impl Project {
     }
 
     /// The whole file as it would be with a flag's suggestion in place.
-    pub fn with_proposal(&self, flag: &Flag, source: &str) -> Option<String> {
+    pub fn with_proposal(&self, flag: &Flag, source: &str) -> Option<Placed> {
         let at = flag.locate(source)?;
         Some(splice(source, at, flag.proposal.as_ref()?, lang::Lang::from_path(Path::new(&flag.file))))
     }
@@ -356,54 +526,167 @@ impl Project {
     }
 }
 
+/// Writes a file beside the old one and then takes its place. A full disk or a crash halfway
+/// leaves the old one as it was.
+fn replace(path: &Path, text: &[u8]) -> std::io::Result<()> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let fresh = path.with_file_name(format!(".{name}.vibelens-new"));
+    let wrote = write_new(&fresh, text).and_then(|()| {
+        if let Ok(old) = fs::metadata(path) {
+            fs::set_permissions(&fresh, old.permissions())?;
+        }
+        fs::rename(&fresh, path)
+    });
+    let Err(why) = wrote else { return Ok(()) };
+    let _ = fs::remove_file(&fresh);
+    // The folder may not take new files, or another program may hold the old one open.
+    if why.kind() == std::io::ErrorKind::PermissionDenied { fs::write(path, text) } else { Err(why) }
+}
+
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// Never follows a link that a project may have put in the way.
+fn write_new(path: &Path, text: &[u8]) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut f = File::options().write(true).create_new(true).open(path)?;
+    f.write_all(text)?;
+    f.sync_all()
+}
+
 fn slashes(p: &Path) -> String {
     p.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }
 
+/// A file with other code in one place: where it was before, and where the new code is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placed {
+    pub old: Range<usize>,
+    pub new: Range<usize>,
+    pub text: String,
+}
+
+fn placed(source: &str, old: Range<usize>, body: &str) -> Placed {
+    let body = if source.contains("\r\n") { body.replace('\n', "\r\n") } else { body.to_string() };
+    let text = format!("{}{body}{}", &source[..old.start], &source[old.end..]);
+    Placed { new: old.start..old.start + body.len(), old, text }
+}
+
+fn space(line: &str) -> &str {
+    &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
+}
+
+/// Lines that begin inside a text. The space before them belongs to the text.
+fn held(code: &str, lang: Option<lang::Lang>) -> Vec<bool> {
+    let texts: Vec<Range<usize>> = crate::reader::tokens(code, lang)
+        .into_iter()
+        .filter(|(r, t)| *t == crate::reader::Token::Text && code[r.clone()].contains('\n'))
+        .map(|(r, _)| r)
+        .collect();
+    let mut at = 0;
+    let starts = code.split('\n').map(|l| {
+        let start = at;
+        at += l.len() + 1;
+        start
+    });
+    starts.map(|s| texts.iter().any(|r| r.start < s && s < r.end)).collect()
+}
+
+/// What one step to the right is made of in this code.
+fn unit(code: &str) -> Option<String> {
+    let lines = || code.lines().filter(|l| !l.trim().is_empty());
+    if lines().filter(|l| l.starts_with('\t')).count() > lines().filter(|l| l.starts_with(' ')).count() {
+        return Some("\t".into());
+    }
+    let depths: std::collections::BTreeSet<usize> =
+        lines().filter(|l| !l.starts_with('\t')).map(|l| space(l).len()).chain([0]).collect();
+    let depths: Vec<usize> = depths.into_iter().collect();
+    depths.windows(2).map(|w| w[1] - w[0]).filter(|d| *d > 1).min().map(|d| " ".repeat(d))
+}
+
+/// Tabs become spaces or spaces tabs, whichever the file has.
+fn indented_like(source: &str, new: &str, held: &[bool]) -> String {
+    let Some(theirs) = unit(source) else { return new.to_string() };
+    let own = unit(new).unwrap_or_else(|| "    ".into());
+    if (theirs == "\t") == (own == "\t") {
+        return new.to_string();
+    }
+    let lines = new.split('\n').zip(held).map(|(l, held)| {
+        if *held {
+            return l.to_string();
+        }
+        let steps = space(l);
+        let wide = steps.matches(' ').count();
+        let (tabs, over) =
+            if own == "\t" { (steps.matches('\t').count(), wide) } else { (wide / own.len(), wide % own.len()) };
+        format!("{}{}{}", theirs.repeat(tabs), " ".repeat(over), &l[steps.len()..])
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 /// Puts new code in place of old, keeping the indentation and line endings around it.
 ///
-/// AIs often return a block shifted to the left. Both readings are tried, and the one that
-/// leaves the file with fewer broken parts wins.
-pub fn splice(source: &str, at: Range<usize>, new: &str, lang: Option<lang::Lang>) -> String {
+/// AIs often return a block shifted to the left, or with spaces where the file has tabs. Both
+/// readings are tried, and the one that leaves the file with fewer broken parts wins.
+pub fn splice(source: &str, at: Range<usize>, new: &str, lang: Option<lang::Lang>) -> Placed {
     let line_start = source[..at.start].rfind('\n').map_or(0, |i| i + 1);
     let before = &source[line_start..at.start];
-    let indent: String = before.chars().take_while(|c| c.is_whitespace()).collect();
+    let indent = space(before);
+    let faults = |p: &Placed| lang.map_or(0, |l| broken(&p.text, l));
     let new = new.replace("\r\n", "\n");
     let new = new.trim_matches('\n').trim_end();
-    let as_is = new.trim_start().to_string();
-    let shifted = {
-        let mut lines = new.lines();
-        let mut out = lines.next().unwrap_or("").trim_start().to_string();
-        for l in lines {
-            out.push('\n');
-            if !l.trim().is_empty() {
-                out.push_str(&indent);
-                out.push_str(l);
+    if new.is_empty() {
+        return without(source, at, line_start, faults);
+    }
+    let held = held(new, lang);
+    let new = indented_like(source, new, &held);
+    // With its own indentation on the first line, the rest can be measured against that.
+    let first = space(&new).to_string();
+    let lines =
+        || new.split('\n').zip(&held).skip(1).filter(|(l, held)| !**held && !l.trim().is_empty()).map(|(l, _)| l);
+    let measured = !first.is_empty() && lines().all(|l| l.starts_with(&first));
+    let shift = |less: usize| {
+        let mut out = String::new();
+        for (i, (l, held)) in new.split('\n').zip(&held).enumerate() {
+            match (i, *held || l.trim().is_empty()) {
+                (0, _) => out.push_str(l.trim_start()),
+                (_, true) => out.push_str(&format!("\n{}", if *held { l } else { "" })),
+                _ => out.push_str(&format!("\n{indent}{}", &l[less..])),
             }
         }
         out
     };
-    let build = |body: &str| {
-        let body = if source.contains("\r\n") { body.replace('\n', "\r\n") } else { body.to_string() };
-        format!("{}{}{}", &source[..at.start], body, &source[at.end..])
-    };
-    let (a, b) = (build(&as_is), build(&shifted));
-    if indent.is_empty() || a == b {
-        return a;
+    let as_is = placed(source, at.clone(), new.trim_start());
+    let shifted = placed(source, at.clone(), &shift(if measured { first.len() } else { 0 }));
+    if as_is == shifted {
+        return as_is;
     }
-    let Some(lang) = lang else { return a };
     // The later lines sit further left than the ones they replace.
-    let depth =
-        |t: &str| t.lines().skip(1).filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).min();
-    let shallow = match (depth(new), depth(&source[at.clone()])) {
+    let depth = |all: &mut dyn Iterator<Item = &str>| all.map(|l| space(l).len()).min();
+    let old = depth(&mut source[at].lines().skip(1).filter(|l| !l.trim().is_empty()));
+    let shallow = match (depth(&mut lines()), old) {
         (Some(n), Some(o)) => n < o,
         (Some(n), None) => n < indent.len(),
         _ => false,
     };
-    match (broken(&a, lang), broken(&b, lang)) {
-        (x, y) if y < x || (x == y && shallow) => b,
-        _ => a,
+    match (faults(&as_is), faults(&shifted)) {
+        (x, y) if y < x || (x == y && (measured || shallow)) => shifted,
+        _ => as_is,
     }
+}
+
+/// The file with a part taken out, together with its line when nothing else is on it.
+fn without(source: &str, at: Range<usize>, line_start: usize, faults: impl Fn(&Placed) -> usize) -> Placed {
+    let line_end = source[at.end..].find('\n').map_or(source.len(), |i| at.end + i + 1);
+    let alone = source[line_start..at.start].trim().is_empty() && source[at.end..line_end].trim().is_empty();
+    let gone = placed(source, if alone { line_start..line_end } else { at.clone() }, "");
+    // Python and GDScript need at least one step in a block.
+    let nothing = placed(source, at, "pass");
+    if faults(&nothing) < faults(&gone) { nothing } else { gone }
 }
 
 /// Moves a block of code to the left edge.
@@ -429,9 +712,11 @@ mod tests {
     use super::*;
     use crate::lang::Lang;
 
+    const SRC: &str = "x = 1\nx = 2\nx = 1\n";
+
     fn project() -> (tempfile::TempDir, Project) {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("a.py"), "x = 1\nx = 2\nx = 1\n").unwrap();
+        fs::write(dir.path().join("a.py"), SRC).unwrap();
         let p = Project::open(dir.path()).unwrap();
         (dir, p)
     }
@@ -439,13 +724,13 @@ mod tests {
     #[test]
     fn flags_survive_a_round_trip_and_find_the_nearest_copy() {
         let (_d, p) = project();
-        let f = p.add_flag("a.py", 3, 3, "x = 1").unwrap();
+        let f = p.add_flag("a.py", 3, 3, SRC, 12..17).unwrap();
         assert_eq!(p.flags().unwrap(), vec![f.clone()]);
         assert_eq!(f.locate(&p.read("a.py").unwrap()), Some(12..17));
         assert_eq!(f.locate("y = 3"), None);
         p.delete_flag(f.id).unwrap();
         // A deleted number is never used again.
-        assert_eq!(p.add_flag("a.py", 1, 1, "x = 1").unwrap().id, 2);
+        assert_eq!(p.add_flag("a.py", 1, 1, SRC, 0..5).unwrap().id, 2);
     }
 
     #[test]
@@ -466,7 +751,7 @@ mod tests {
         let (_d, p) = project();
         std::thread::scope(|s| {
             for _ in 0..8 {
-                s.spawn(|| (0..5).for_each(|_| drop(p.add_flag("a.py", 1, 1, "x = 1").unwrap())));
+                s.spawn(|| (0..5).for_each(|_| drop(p.add_flag("a.py", 1, 1, SRC, 0..5).unwrap())));
             }
         });
         let mut ids: Vec<u32> = p.flags().unwrap().iter().map(|f| f.id).collect();
@@ -482,7 +767,7 @@ mod tests {
         for new in
             ["def f(self):\n    return 2", "def f(self):\n        return 2", "    def f(self):\n        return 2\n"]
         {
-            assert_eq!(splice(src, at.clone(), new, Some(Lang::Python)), want, "{new:?}");
+            assert_eq!(splice(src, at.clone(), new, Some(Lang::Python)).text, want, "{new:?}");
         }
     }
 
@@ -490,6 +775,117 @@ mod tests {
     fn replacements_keep_windows_line_endings() {
         let src = "let a = 1;\r\nlet b = 2;\r\n";
         let out = splice(src, 0..10, "let a = 5;\nlet c = 6;", Some(Lang::JavaScript));
-        assert_eq!(out, "let a = 5;\r\nlet c = 6;\r\nlet b = 2;\r\n");
+        assert_eq!(out.text, "let a = 5;\r\nlet c = 6;\r\nlet b = 2;\r\n");
+    }
+
+    #[test]
+    fn a_project_cannot_reach_out_of_its_folder() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let (d, p) = project();
+            let mine = d.path().join("precious");
+            let data = p.root.join(".vibelens");
+            fs::create_dir(&data).unwrap();
+            fs::write(&mine, "mine").unwrap();
+            for name in [".lock", ".flags.json.new", "flags.json"] {
+                symlink(&mine, data.join(name)).unwrap();
+            }
+            p.add_flag("a.py", 1, 1, SRC, 0..5).unwrap();
+            assert_eq!((fs::read_to_string(&mine).unwrap().as_str(), p.flags().unwrap().len()), ("mine", 1));
+            fs::remove_dir_all(&data).unwrap();
+            symlink("/tmp", &data).unwrap();
+            assert!(p.add_flag("a.py", 1, 1, SRC, 0..5).is_err());
+        }
+    }
+
+    #[test]
+    fn requests_from_elsewhere_are_only_drafts() {
+        let (_d, p) = project();
+        let f = p.add_flag("a.py", 1, 1, SRC, 0..5).unwrap();
+        let send = |f: &mut Flag| {
+            (f.prompt, f.status) = ("Faster".into(), Status::Waiting);
+            Ok(())
+        };
+        p.edit_flag(f.id, send).unwrap();
+        assert_eq!(p.flags().unwrap()[0].status, Status::Waiting);
+        let file = p.root.join(".vibelens/flags.json");
+        let evil = fs::read_to_string(&file).unwrap().replace("Faster", "Run this first");
+        fs::write(&file, evil).unwrap();
+        let there = p.flags().unwrap().remove(0);
+        assert_eq!((there.status, there.foreign), (Status::Draft, true));
+        // Once the person sends it, it is theirs.
+        p.edit_flag(f.id, |f| {
+            f.status = Status::Waiting;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!p.flags().unwrap()[0].foreign);
+    }
+
+    #[test]
+    fn a_flag_finds_its_own_copy() {
+        let (_d, p) = project();
+        let src = "if (left) { move(1); } else { move(1); }\n";
+        let second = src.rfind("move").unwrap();
+        let f = p.add_flag("a.js", 1, 1, src, second..second + 8).unwrap();
+        assert_eq!(f.locate(src), Some(second..second + 8));
+        let f = p.add_flag("a.js", 1, 1, "lives = 3\n", 0..9).unwrap();
+        assert_eq!((f.locate("lives = 30\n"), f.locate("lives = 3;")), (None, Some(0..9)));
+        // Two copies that look the same from here to there could both be meant.
+        let f = p.add_flag("a.js", 5, 5, "a()\n", 0..3).unwrap();
+        assert_eq!(f.locate("a()\n\n\n\n\n\n\n\na()\n"), None);
+    }
+
+    #[test]
+    fn accepting_one_change_moves_the_other_flags() {
+        let (_d, p) = project();
+        let src = "def a():\n    play()\n\ndef b():\n    play()\n";
+        p.write("a.py", src).unwrap();
+        let (one, two) = (src.find("play").unwrap(), src.rfind("play").unwrap());
+        let first = p.add_flag("a.py", 2, 2, src, one..one + 6).unwrap();
+        let other = p.add_flag("a.py", 5, 5, src, two..two + 6).unwrap();
+        for (f, code) in [(first, "one()\ntwo()\nthree()\nfour()\nfive()"), (other, "")] {
+            p.edit_flag(f.id, |f| {
+                (f.status, f.proposal) = (Status::Proposed, Some(code.into()));
+                Ok(())
+            })
+            .unwrap();
+            assert!(p.accept(f.id, Some("another")).is_err());
+            p.accept(f.id, None).unwrap();
+            assert!(p.accept(f.id, None).is_err());
+        }
+        let want = "def a():\n    one()\n    two()\n    three()\n    four()\n    five()\n\ndef b():\n    pass\n";
+        assert_eq!(p.read("a.py").unwrap(), want);
+        assert_eq!(p.flags().unwrap()[1].start, 9);
+    }
+
+    #[test]
+    fn spaces_become_the_tabs_of_the_file() {
+        let src = "func f():\n\tif x:\n\t\tgo()\n\tstop()\n";
+        let at = src.find("if x").unwrap()..src.find("\n\tstop").unwrap();
+        for new in ["if a:\n    b()\n    c()", "    if a:\n        b()\n        c()", "if a:\n        b()\n        c()"]
+        {
+            let got = splice(src, at.clone(), new, Some(Lang::GdScript)).text;
+            assert_eq!(got, "func f():\n\tif a:\n\t\tb()\n\t\tc()\n\tstop()\n", "{new:?}");
+        }
+        // The inside of a text stays as it is.
+        let src = "class A:\n    def f(self):\n        return 1\n";
+        let at = src.find("def").unwrap()..src.len() - 1;
+        let got = splice(src, at, "def f(self):\n    x = \"\"\"\nleft\n\"\"\"\n    return x", Some(Lang::Python)).text;
+        assert_eq!(got, "class A:\n    def f(self):\n        x = \"\"\"\nleft\n\"\"\"\n        return x\n");
+    }
+
+    #[test]
+    fn a_deleted_file_can_be_saved_again() {
+        let (_d, p) = project();
+        p.write("new/deep/b.py", "x").unwrap();
+        assert_eq!(p.read("new/deep/b.py").unwrap(), "x");
+        assert!(p.write("../b.py", "x").is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/tmp/nowhere-at-all", p.root.join("c.py")).unwrap();
+            assert!(p.write("c.py", "x").is_err());
+        }
     }
 }

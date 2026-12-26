@@ -43,15 +43,25 @@ pub struct Guide {
 
 /// A download that has to happen before something can be saved.
 pub struct Moving {
-    after: After,
-    stop: Stop,
-    started: bool,
-    no_git: bool,
+    pub after: After,
+    pub stop: Stop,
+    pub started: bool,
+    pub no_git: bool,
 }
 
 pub enum After {
     Save(String),
+    /// Save everything and close the window.
+    Leave,
     Accept(u32),
+}
+
+impl Guide {
+    /// Another AI may do better, and answers that are still on their way no longer count.
+    pub fn ask_anew(&mut self) {
+        (self.asking, self.sorting, self.failed) = (0, false, None);
+        self.asked.clear();
+    }
 }
 
 impl App {
@@ -75,7 +85,7 @@ impl App {
     pub(super) fn regroup(&mut self) {
         let Some(p) = &self.project else { return };
         let groups = if self.plain() && !self.guide.topics.is_empty() {
-            names::group(&self.files, &self.guide.topics, &self.t("ui_rest"))
+            names::group(&self.files, &self.guide.topics, &self.t("ui_other_files"))
         } else {
             names::by_folder(&self.files, &p.name())
         };
@@ -124,12 +134,13 @@ impl App {
         };
         let prefs = self.settings.prefs();
         let tongue = Tongue { code: prefs.language.clone(), name: prefs.language_name() };
+        let era = self.era;
         if self.guide.topics.is_empty() && !self.guide.sorting && self.files.len() > 1 {
             self.guide.sorting = true;
             let (p, files, ai, tongue) = (project.clone(), self.files.clone(), ai.clone(), tongue.clone());
             self.background(ctx, move || {
                 let result = names::sort(&p, &files, &ai, &tongue);
-                News::Named { root: p.root, language: tongue.code, topics: true, result }
+                News::Named { era, root: p.root, language: tongue.code, topics: true, result }
             });
         }
         const AT_A_TIME: usize = 2;
@@ -160,16 +171,23 @@ impl App {
         self.guide.asking += 1;
         self.background(ctx, move || {
             let result = names::ask(&project, &batch, &ai, &tongue);
-            News::Named { root: project.root, language: tongue.code, topics: false, result }
+            News::Named { era, root: project.root, language: tongue.code, topics: false, result }
         });
     }
 
     pub(super) fn hear_files(&mut self, ctx: &egui::Context, news: News) {
         let here = self.project.as_ref().map(|p| p.root.clone());
         match news {
-            News::Named { root, language, topics, result }
+            News::Named { era, root, language, topics, result }
                 if Some(&root) == here.as_ref() && language == self.settings.prefs().language =>
             {
+                // What an AI found out before another one was chosen is still worth having.
+                if era != self.era {
+                    if result.is_ok() {
+                        self.load_names();
+                    }
+                    return;
+                }
                 if topics {
                     self.guide.sorting = false;
                 } else {
@@ -210,15 +228,23 @@ impl App {
                     }
                 }
             }
-            News::Settled(result) => {
+            News::Settled(stop, result) => {
+                // One that was cancelled may answer when another has begun.
+                if self.moving.as_ref().is_none_or(|m| !Arc::ptr_eq(&m.stop, &stop)) {
+                    return;
+                }
                 let Some(m) = self.moving.take() else { return };
                 match result {
                     Ok(folder) => {
                         self.is_now_at(&folder);
-                        self.go_through(m.after);
+                        self.go_through(ctx, m.after);
                     }
-                    Err(e) if e == "cancelled" => {}
-                    Err(e) => self.problem = Some(e),
+                    Err(e) => {
+                        self.updates.start_again = false;
+                        if e != "cancelled" {
+                            self.problem = Some(e);
+                        }
+                    }
                 }
             }
             _ => {}
@@ -232,6 +258,7 @@ impl App {
     }
 
     pub(super) fn settle(&mut self, after: After) {
+        self.keep_typing();
         if self.moving.is_none() {
             let no_git = crate::ai::find("git").is_none();
             self.moving = Some(Moving { after, stop: Stop::default(), started: false, no_git });
@@ -252,8 +279,7 @@ impl App {
         let folder: PathBuf = p.root.clone();
         self.project = Some(p);
         self.fetching = None;
-        self.guide.asking = 0;
-        self.guide.sorting = false;
+        self.new_era();
         self.guide.tracing = false;
         self.change_settings(|s| s.prefs_mut().folder = Some(folder));
         self.flags_seen = None;
@@ -264,8 +290,16 @@ impl App {
         self.plan();
     }
 
-    fn go_through(&mut self, after: After) {
+    fn go_through(&mut self, ctx: &egui::Context, after: After) {
         match after {
+            After::Leave => {
+                let edited: Vec<usize> = (0..self.docs.len()).filter(|i| self.docs[*i].is_edited()).collect();
+                if edited.into_iter().all(|i| self.save(i)) {
+                    self.leave(ctx);
+                } else {
+                    self.updates.start_again = false;
+                }
+            }
             After::Save(file) => {
                 // If GitHub had something newer, the person chooses first.
                 if let Some(i) = self.docs.iter().position(|d| d.file == file && !d.clash) {
@@ -282,13 +316,20 @@ impl App {
         }
     }
 
+    fn site(&self) -> &'static str {
+        self.project.as_ref().and_then(|p| p.online.as_ref()).map_or("GitHub", |o| o.site())
+    }
+
     pub(super) fn moving_window(&mut self, ctx: &egui::Context) {
         let Some(p) = self.project.clone() else { return };
         let Some(m) = &mut self.moving else { return };
         if !m.started && !m.no_git {
             m.started = true;
             let stop = m.stop.clone();
-            self.background(ctx, move || News::Settled(online::settled(&p, &stop).map(|p| p.root)));
+            self.background(ctx, move || {
+                let result = online::settled(&p, &stop).map(|p| p.root);
+                News::Settled(stop, result)
+            });
         }
         let Some(m) = &self.moving else { return };
         let modal = window("moving", ctx).show(ctx, |ui| {
@@ -301,7 +342,7 @@ impl App {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(github::GIT_PAGE));
                 }
             } else {
-                theme::muted(ui, self.t("ui_moving_body"));
+                theme::muted(ui, self.fill("ui_moving_body", &[("site", self.site())]));
                 ui.spinner();
             }
             ui.add_space(8.0);
@@ -310,24 +351,36 @@ impl App {
         if modal.inner {
             m.stop.store(true, Ordering::Relaxed);
             self.moving = None;
+            self.updates.start_again = false;
         }
     }
 
     // ------------------------------------------------------------ the list
 
     pub(super) fn file_list(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            theme::title(ui, self.t("ui_files"), 13.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let mut plain = self.plain();
-                if ui.checkbox(&mut plain, self.t("ui_plain_names")).changed() {
-                    self.change_settings(|s| s.prefs_mut().real_names = !plain);
-                    self.regroup();
-                }
-            });
-        });
+        let (title, plain_names) = (self.t("ui_files"), self.t("ui_plain_names"));
+        let wide = |t: &str| {
+            ui.painter().layout_no_wrap(t.into(), egui::FontId::proportional(15.0), egui::Color32::WHITE).size().x
+        };
+        let together = wide(&title) + wide(&plain_names) + 40.0 < ui.available_width();
+        let mut plain = self.plain();
+        let choice = |ui: &mut Ui| ui.checkbox(&mut plain, plain_names).changed();
+        let changed = if together {
+            ui.horizontal(|ui| {
+                theme::title(ui, title, 13.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), choice).inner
+            })
+            .inner
+        } else {
+            theme::title(ui, title, 13.0);
+            choice(ui)
+        };
+        if changed {
+            self.change_settings(|s| s.prefs_mut().real_names = !plain);
+            self.regroup();
+        }
         if self.is_online() {
-            theme::muted(ui, self.t("ui_online"));
+            theme::muted(ui, self.fill("ui_online", &[("site", self.site())]));
         }
         if self.files.len() > 12 {
             let hint = self.t("ui_find_file");
@@ -354,9 +407,9 @@ impl App {
                         continue;
                     }
                     let usual = self.files.len() <= FEW || groups.len() == 1;
-                    let is_open = !words.is_empty() || *self.guide.open.get(&g.name).unwrap_or(&usual);
+                    let is_open = !words.is_empty() || *self.guide.open.get(&key(g)).unwrap_or(&usual);
                     if topic_row(ui, &g.name, files.len(), is_open).on_hover_text(&g.say).clicked() {
-                        self.guide.open.insert(g.name.clone(), !is_open);
+                        self.guide.open.insert(key(g), !is_open);
                     }
                     for f in files.into_iter().filter(|_| is_open) {
                         if self.file_row(ui, f) {
@@ -397,7 +450,7 @@ impl App {
 
     pub(super) fn show_topic_of(&mut self, file: &str) {
         if let Some(g) = self.guide.groups.iter().find(|g| g.files.iter().any(|f| f == file)) {
-            self.guide.open.insert(g.name.clone(), true);
+            self.guide.open.insert(key(g), true);
         }
     }
 
@@ -443,6 +496,11 @@ impl App {
         theme::button_like(&response, &if plain { format!("{name} ({real})") } else { real.to_string() });
         response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(file).clicked()
     }
+}
+
+/// Two folders may have the same name in different places.
+fn key(g: &Group) -> String {
+    format!("{}\n{}", g.name, g.say)
 }
 
 fn topic_row(ui: &mut Ui, name: &str, count: usize, open: bool) -> egui::Response {

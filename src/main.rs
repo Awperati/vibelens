@@ -29,7 +29,15 @@ fn use_terminal() {
 fn main() -> ExitCode {
     #[cfg(windows)]
     use_terminal();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    // Folder names need not be readable text.
+    if let [folder] = &args[..]
+        && folder.to_str().is_none()
+        && Path::new(folder).is_dir()
+    {
+        return done(window(Some(folder.into())));
+    }
+    let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => window(None),
         ["-h" | "--help"] => say(HELP),
@@ -44,6 +52,10 @@ fn main() -> ExitCode {
         [folder] if Path::new(folder).is_dir() => window(Some(folder.into())),
         _ => Err(format!("Not understood.\n\n{HELP}")),
     };
+    done(result)
+}
+
+fn done(result: Result<(), String>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

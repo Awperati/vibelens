@@ -6,6 +6,7 @@ use crate::ai::{self, Ai, Kind, Way};
 use crate::settings::{Account, AccountKind};
 use crate::setup;
 use eframe::egui::{self, Align, Layout, RichText, Sense, Stroke, Ui, UiBuilder};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -36,9 +37,9 @@ fn same_place(a: &Ai, b: &Ai) -> bool {
 
 #[derive(Default)]
 pub struct SetUp {
-    ai: Option<Ai>,
-    checking: bool,
-    error: Option<String>,
+    pub ai: Option<Ai>,
+    pub checking: bool,
+    pub error: Option<String>,
     /// `None` until this computer has been searched.
     servers: Option<Vec<(&'static str, String, Vec<String>)>>,
     models: Models,
@@ -70,7 +71,13 @@ impl App {
                 if matches!(self.screen, Screen::Welcome | Screen::ChooseAi) {
                     ui.add_space(10.0);
                     self.graphics_choice(ui);
-                    ui.label(self.t("ui_graphics"));
+                    // The ribbon behind it can be bright.
+                    let back = theme::colors(ui).back.gamma_multiply(0.75);
+                    egui::Frame::new()
+                        .fill(back)
+                        .corner_radius(6)
+                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .show(ui, |ui| ui.label(self.t("ui_graphics")));
                 }
             });
             let high = ui.available_height();
@@ -131,6 +138,7 @@ impl App {
         self.set_up.stop.store(true, Ordering::Relaxed);
         self.set_up.stop = Stop::default();
         self.set_up.waiting = false;
+        self.set_up.checking = false;
         self.set_up.github = None;
     }
 
@@ -212,7 +220,7 @@ impl App {
         row(ui, &name, &self.t(about), &tag, chosen)
     }
 
-    fn begin(&mut self, ctx: &egui::Context, kind: Kind) {
+    pub(super) fn begin(&mut self, ctx: &egui::Context, kind: Kind) {
         let ai = self.ai().filter(|a| a.kind == kind).unwrap_or_else(|| Ai::easiest(kind));
         self.stop_waiting();
         self.set_up = SetUp { ai: Some(ai), show_rest: self.set_up.show_rest, ..SetUp::default() };
@@ -279,10 +287,10 @@ impl App {
                 if theme::primary(ui, self.t("ui_check_use")).clicked() {
                     self.set_up.checking = true;
                     self.set_up.error = None;
-                    let ai = ai.clone();
+                    let (ai, stop) = (ai.clone(), self.set_up.stop.clone());
                     self.background(ui.ctx(), move || {
                         let result = ai.check();
-                        News::Checked(ai, result)
+                        News::Checked(stop, ai, result)
                     });
                 }
             });
@@ -574,25 +582,29 @@ impl App {
         });
     }
 
-    fn keep_ai(&mut self, ai: Ai) {
+    pub(super) fn keep_ai(&mut self, ai: Ai) {
         self.change_settings(|s| {
             let p = s.prefs_mut();
             p.ai = Some(ai);
             p.asked = true;
         });
+        self.new_era();
     }
 
     pub(super) fn hear_set_up(&mut self, ctx: &egui::Context, news: News) {
         match news {
-            News::Checked(ai, result) => {
+            // The person may have gone back in the meantime, and even begun with another AI.
+            News::Checked(stop, ..) if !Arc::ptr_eq(&stop, &self.set_up.stop) => {}
+            News::Checked(_, ai, result) => {
                 self.set_up.checking = false;
+                if self.screen != Screen::SetUp || self.set_up.ai.as_ref() != Some(&ai) {
+                    return;
+                }
                 match result {
-                    // The person may have gone back in the meantime.
-                    Ok(()) if self.screen == Screen::SetUp => {
+                    Ok(()) => {
                         self.keep_ai(ai);
                         self.go_on();
                     }
-                    Ok(()) => {}
                     Err(e) => self.set_up.error = Some(e),
                 }
             }
@@ -754,12 +766,16 @@ impl App {
     }
 
     pub(super) fn account_menu(&mut self, ui: &mut Ui) {
+        self.account_button(ui);
+        self.theme_button(ui);
+    }
+
+    pub(super) fn account_button(&mut self, ui: &mut Ui) {
         let Some(who) = self.settings.account.clone() else {
             if ui.button(self.t("ui_sign_in")).clicked() {
                 self.set_up.local_name = None;
                 self.before_account = std::mem::replace(&mut self.screen, Screen::Account);
             }
-            self.theme_button(ui);
             return;
         };
         ui.menu_button(&who.name, |ui| {
@@ -773,10 +789,9 @@ impl App {
                 self.language_changed();
             }
         });
-        self.theme_button(ui);
     }
 
-    fn theme_button(&mut self, ui: &mut Ui) {
+    pub(super) fn theme_button(&mut self, ui: &mut Ui) {
         let dark = ui.visuals().dark_mode;
         let r = ui.add(egui::Button::new("").min_size(egui::vec2(34.0, 30.0)));
         let ink = theme::colors(ui).ink;
@@ -787,7 +802,6 @@ impl App {
         let r = theme::named(r, &self.t("ui_theme")).on_hover_text(self.t("ui_theme"));
         if r.clicked() {
             self.change_settings(|s| s.prefs_mut().dark = Some(!dark));
-            self.apply_theme(ui.ctx());
         }
     }
 }

@@ -4,7 +4,7 @@ use crate::ai::Ai;
 use crate::store::{Project, Result};
 use crate::work::Tongue;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Path → plain name.
 pub type Names = BTreeMap<String, String>;
@@ -273,17 +273,35 @@ pub fn by_folder(files: &[String], project: &str) -> Vec<Group> {
             let to = f[dir.len()..].split_once('/').map_or(dir.clone(), |(d, _)| format!("{dir}{d}/"));
             parts.entry(to).or_default().push(f);
         }
+        if dir.is_empty() && parts.len() > MOST + 6 {
+            // The largest folders stand alone, and the others stay together.
+            let mut sizes: Vec<(usize, String)> = parts.iter().map(|(d, f)| (f.len(), d.clone())).collect();
+            sizes.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            for (_, small) in sizes.into_iter().skip(MOST).filter(|(_, d)| !d.is_empty()) {
+                let files = parts.remove(&small).unwrap_or_default();
+                parts.entry(dir.clone()).or_default().extend(files);
+            }
+        }
         if groups.len() + parts.len() > MOST + 6 {
             groups.insert(dir, parts.into_values().flatten().collect());
             continue;
         }
         groups.append(&mut parts);
     }
-    groups
+    let mut out: Vec<Group> = groups
         .into_iter()
         .filter(|(_, f)| !f.is_empty())
         .map(|(d, files)| Group { name: if d.is_empty() { project.into() } else { split(&d) }, say: d, files })
-        .collect()
+        .collect();
+    let mut names: HashMap<String, usize> = HashMap::new();
+    for g in &out {
+        *names.entry(g.name.clone()).or_default() += 1;
+    }
+    // "ui" in two places says where it is.
+    for g in out.iter_mut().filter(|g| names[&g.name] > 1 && !g.say.is_empty()) {
+        g.name = g.say.trim_end_matches('/').split('/').map(split).collect::<Vec<_>>().join(" / ");
+    }
+    out
 }
 
 #[cfg(test)]

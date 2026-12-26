@@ -1,6 +1,8 @@
 //! The window.
 
 mod back;
+#[cfg(test)]
+mod checks;
 mod files;
 mod finder;
 mod flags;
@@ -54,22 +56,30 @@ enum Screen {
 
 /// News from work done in the background.
 enum News {
-    Words { file: String, language: String, result: Result<(), String> },
-    Checked(Ai, Result<(), String>),
+    /// The first number says for which project, AI and language the question was asked.
+    Words(u64, String, Result<(), String>),
+    Checked(Stop, Ai, Result<(), String>),
     Servers(Vec<(&'static str, String, Vec<String>)>),
     Models(Ai, Result<Vec<String>, String>),
     MyRepos(Option<String>, Result<Vec<Repo>, String>),
     Repos(String, Result<Vec<Repo>, String>),
-    Brought(Result<PathBuf, String>),
+    GitLab(String, Result<Vec<Repo>, String>),
+    Brought(Stop, Result<PathBuf, String>),
     Pulled(Result<(), String>),
     SignedIn(Result<(Option<Account>, Option<Ai>), String>),
     GitHubCode(crate::account::GitHubCode),
-    Files(Vec<String>),
-    Named { root: PathBuf, language: String, topics: bool, result: Result<(), String> },
+    Files(PathBuf, Vec<String>),
+    Named {
+        era: u64,
+        root: PathBuf,
+        language: String,
+        topics: bool,
+        result: Result<(), String>,
+    },
     Links(PathBuf, Result<crate::links::Uses, String>),
     Fetched(PathBuf, String, Result<(), String>),
     Renewed(PathBuf),
-    Settled(Result<PathBuf, String>),
+    Settled(Stop, Result<PathBuf, String>),
     Nothing,
     Folder(Option<PathBuf>),
     Changed(u32, Result<(), String>),
@@ -94,6 +104,8 @@ struct Doc {
     code_shown: HashSet<String>,
     picked: Option<usize>,
     scroll_to_picked: bool,
+    /// The same for the page of words, which only moves when something else asks it to.
+    show_picked: bool,
     heights: HashMap<String, f32>,
     heights_for: f32,
     edited: Option<Instant>,
@@ -121,6 +133,7 @@ impl Doc {
             code_shown: HashSet::new(),
             picked: None,
             scroll_to_picked: false,
+            show_picked: false,
             heights: HashMap::new(),
             heights_for: 0.0,
             edited: None,
@@ -187,15 +200,21 @@ pub struct App {
     at: Option<usize>,
     view: View,
     work: Work,
+    /// Goes up when the project, the AI or the language changes. Older answers no longer count.
+    era: u64,
     flags: Vec<Flag>,
     flags_seen: Option<SystemTime>,
     words_seen: Option<SystemTime>,
-    /// Flag text being typed, not yet on disk.
+    /// Flag text that differs from what is on disk.
     typing: HashMap<u32, String>,
     focus_flag: Option<u32>,
     preview_code: HashSet<u32>,
+    /// What suggestions change, worked out once for each version of the file.
+    compared: HashMap<u32, (u64, Option<Arc<crate::work::Comparison>>)>,
     find: String,
     problem: Option<String>,
+    /// The light or dark choice the window was drawn with.
+    dark: Option<Option<bool>>,
     connect_open: bool,
     host: Arc<Host>,
     phones: Vec<Phone>,
@@ -219,8 +238,12 @@ impl App {
         }
         theme::install(ctx);
         let (send, news) = channel();
-        let (settings, problem) = match settings::load() {
-            Ok(s) => (s, None),
+        let (settings, problem) = match settings::load_or_set_aside() {
+            Ok((s, None)) => (s, None),
+            Ok((s, Some(old))) => {
+                let text = s.prefs().book().fill("ui_settings_damaged", &[("file", &old.display().to_string())]);
+                (s, Some(text))
+            }
             Err(e) => (Settings::default(), Some(e)),
         };
         let prefs = settings.prefs();
@@ -242,14 +265,17 @@ impl App {
             at: None,
             view: View::Words,
             work: Work::default(),
+            era: 0,
             flags: vec![],
             flags_seen: None,
             words_seen: None,
             typing: HashMap::new(),
             focus_flag: None,
             preview_code: HashSet::new(),
+            compared: HashMap::new(),
             find: String::new(),
             problem,
+            dark: None,
             connect_open: false,
             host: Host::new(vibelens_phone::Reach::Anywhere, {
                 let ctx = ctx.clone();
@@ -267,7 +293,6 @@ impl App {
             send,
             news,
         };
-        app.apply_theme(ctx);
         if Host::is_on() {
             app.host.switch_on();
         }
@@ -331,13 +356,17 @@ impl App {
 
     // ------------------------------------------------------------ project and files
 
-    fn open_folder(&mut self, folder: &std::path::Path) {
+    /// `false` when it stays with the project that is open.
+    fn open_folder(&mut self, folder: &std::path::Path) -> bool {
+        // Whatever else was on its way has been overtaken.
+        self.stop_getting();
         if self.docs.iter().any(Doc::is_edited) {
             self.problem = Some(self.t("ui_unsaved"));
-            return;
+            return false;
         }
         match Project::open(folder) {
             Ok(p) => {
+                self.keep_typing();
                 self.files = p.files();
                 self.host.set_folder(&p.root);
                 self.project = Some(p);
@@ -346,8 +375,11 @@ impl App {
                 self.fetching = None;
                 self.trail.clear();
                 self.typing.clear();
+                self.focus_flag = None;
+                self.compared.clear();
                 self.work = Work::default();
                 self.new_guide();
+                self.new_era();
                 self.flags_seen = None;
                 self.reload_flags();
                 if self.screen == Screen::Welcome {
@@ -355,9 +387,20 @@ impl App {
                 }
                 let folder = folder.to_path_buf();
                 self.change_settings(|s| s.prefs_mut().folder = Some(folder));
+                true
             }
-            Err(e) => self.problem = Some(e),
+            Err(e) => {
+                self.problem = Some(e);
+                false
+            }
         }
+    }
+
+    /// Answers that are still on their way belong to another project, AI or language.
+    fn new_era(&mut self) {
+        self.era += 1;
+        self.work.running = 0;
+        self.guide.ask_anew();
     }
 
     fn pick_folder(&mut self, ctx: &egui::Context) {
@@ -385,8 +428,9 @@ impl App {
         });
         match wrote {
             Ok(()) => {
-                self.open_folder(&folder);
-                self.open_file(ctx, "player.gd");
+                if self.open_folder(&folder) {
+                    self.open_file(ctx, "player.gd");
+                }
             }
             Err(e) => self.problem = Some(e.to_string()),
         }
@@ -394,6 +438,7 @@ impl App {
 
     /// Opens a file without adding to the way back.
     fn show_file(&mut self, ctx: &egui::Context, file: &str) {
+        self.keep_typing();
         self.fetching = None;
         self.show_topic_of(file);
         if let Some(i) = self.docs.iter().position(|d| d.file == file) {
@@ -442,6 +487,20 @@ impl App {
             return false;
         }
         let (Some(p), Some(doc)) = (&self.project, self.docs.get_mut(index)) else { return false };
+        if !doc.is_edited() {
+            return true;
+        }
+        // Another program may have written the file a moment ago.
+        let modified = p.modified(&doc.file);
+        if modified.is_some() && modified != doc.modified {
+            doc.modified = modified;
+            doc.clash |= !p.read(&doc.file).is_ok_and(|now| now == doc.saved || now == doc.text);
+        }
+        if doc.clash {
+            // The page asks which version to keep.
+            (self.at, self.screen) = (Some(index), Screen::Main);
+            return false;
+        }
         if let Err(e) = p.write(&doc.file, &doc.text) {
             self.problem = Some(e);
             return false;
@@ -502,11 +561,11 @@ impl App {
             let Some(batch) = self.work.left.pop_front() else { return };
             self.work.running += 1;
             let source = self.work.source.clone();
-            let (file, language) = (self.work.file.clone(), self.work.language.clone());
-            let tongue = Tongue { code: language.clone(), name: self.settings.prefs().language_name() };
+            let (era, file) = (self.era, self.work.file.clone());
+            let tongue = Tongue { code: self.work.language.clone(), name: self.settings.prefs().language_name() };
             self.background(ctx, move || {
                 let result = work::translate_part(&project, &file, &source, &batch, &ai, &tongue);
-                News::Words { file, language, result }
+                News::Words(era, file, result)
             });
         }
     }
@@ -516,15 +575,21 @@ impl App {
     fn hear(&mut self, ctx: &egui::Context) {
         while let Ok(news) = self.news.try_recv() {
             match news {
-                News::Words { file, language, result } => {
+                News::Words(era, _, _) if era != self.era => {}
+                News::Words(_, file, result) => {
                     self.work.running = self.work.running.saturating_sub(1);
-                    let current = self.work.file == file && self.work.language == language;
+                    let current = self.work.file == file;
                     match result {
                         Ok(()) => {
                             if current {
                                 self.work.done += 1;
                             }
                             self.load_words();
+                            // An AI may leave parts out. They can be asked for again.
+                            if current && self.work.running == 0 && self.work.left.is_empty() {
+                                self.work.more =
+                                    self.doc().is_some_and(|d| d.items.iter().any(|i| !d.words.contains_key(&i.key)));
+                            }
                         }
                         Err(e) => {
                             // One clear message is better than the same one for every part.
@@ -537,7 +602,11 @@ impl App {
                         }
                     }
                 }
-                News::Files(f) => self.files_are(f),
+                News::Files(root, f) => {
+                    if self.project.as_ref().is_some_and(|p| p.root == root) {
+                        self.files_are(f);
+                    }
+                }
                 News::Version(v) => self.updates.version = Some(v),
                 News::Folder(f) => {
                     self.picking_folder = false;
@@ -550,13 +619,17 @@ impl App {
                     if let Err(e) = result {
                         self.problem = Some(e);
                     }
-                    self.focus_flag = Some(id);
+                    // Someone who is typing elsewhere goes on typing there.
+                    if !ctx.text_edit_focused() {
+                        self.focus_flag = Some(id);
+                    }
                 }
-                n
-                @ (News::Named { .. } | News::Links(..) | News::Fetched(..) | News::Renewed(_) | News::Settled(_)) => {
-                    self.hear_files(ctx, n)
-                }
-                n @ (News::MyRepos(..) | News::Repos(..) | News::Brought(_)) => self.hear_github(n),
+                n @ (News::Named { .. }
+                | News::Links(..)
+                | News::Fetched(..)
+                | News::Renewed(_)
+                | News::Settled(..)) => self.hear_files(ctx, n),
+                n @ (News::MyRepos(..) | News::Repos(..) | News::GitLab(..) | News::Brought(..)) => self.hear_github(n),
                 News::Nothing => {}
                 other => self.hear_set_up(ctx, other),
             }
@@ -603,7 +676,6 @@ impl App {
                 if now.language != before.language || now.ai != before.ai {
                     self.language_changed();
                 }
-                self.apply_theme(ctx);
             }
         }
         let Some(p) = self.project.clone() else { return };
@@ -621,7 +693,7 @@ impl App {
         self.compare_disk();
         if self.looked_for_files.elapsed() > Duration::from_secs(8) {
             self.looked_for_files = Instant::now();
-            self.background(ctx, move || News::Files(p.files()));
+            self.background(ctx, move || News::Files(p.root.clone(), p.files()));
         }
     }
 
@@ -635,11 +707,17 @@ impl App {
                 continue;
             }
             d.modified = modified;
-            let Ok(text) = p.read(&d.file) else { continue };
+            let Ok(text) = p.read(&d.file) else {
+                d.clash |= d.is_edited();
+                continue;
+            };
             if text == d.saved {
                 continue;
             }
-            if d.is_edited() {
+            if text == d.text {
+                d.saved = text;
+                d.clash = false;
+            } else if d.is_edited() {
                 d.clash = true;
             } else {
                 d.text = text.clone();
@@ -661,6 +739,7 @@ impl App {
             d.words.clear();
         }
         self.new_guide();
+        self.new_era();
         self.load_words();
         self.plan();
     }
@@ -669,18 +748,20 @@ impl App {
 
     fn main_screen(&mut self, ui: &mut Ui) {
         egui::Panel::top("top").frame(bar(ui)).show(ui, |ui| self.top_bar(ui));
-        egui::Panel::left("files")
-            .default_size(230.0)
-            .size_range(160.0..=420.0)
-            .frame(side(ui))
-            .show(ui, |ui| self.file_list(ui));
         // On the way into a file the map is still there, until the file has taken its place.
         let entering = self.map.is_entering();
         let has_flags = !entering && self.doc().is_some_and(|d| self.flags.iter().any(|f| f.file == d.file));
+        // The page itself needs the most room, also in a small window.
+        let all = ui.available_width();
+        egui::Panel::left("files")
+            .default_size(230.0)
+            .size_range(160.0..=(all * if has_flags { 0.22 } else { 0.32 }).clamp(160.0, 420.0))
+            .frame(side(ui))
+            .show(ui, |ui| self.file_list(ui));
         if has_flags {
             egui::Panel::right("flags")
                 .default_size(330.0)
-                .size_range(260.0..=520.0)
+                .size_range(230.0..=(all * 0.32).clamp(230.0, 520.0))
                 .frame(side(ui))
                 .show(ui, |ui| self.flag_list(ui));
         }
@@ -704,7 +785,12 @@ impl App {
             let view = if doc.lang.is_none() { View::Code } else { self.view };
             match view {
                 View::Words => self.reading(ui),
-                View::Code => self.editor(ui),
+                View::Code => {
+                    if let Some(load) = self.at.and_then(|at| self.clash_note(ui, at)) {
+                        self.settle_clash(load);
+                    }
+                    self.editor(ui)
+                }
                 View::Both => {
                     let half = ui.available_width() * 0.52;
                     egui::Panel::left("words-half")
@@ -719,69 +805,134 @@ impl App {
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
+        const GAP: f32 = 12.0;
+        let name = self.project.as_ref().map(Project::name).unwrap_or_default();
+        let ai = self.ai().map_or(self.t("ui_choose_ai"), |a| a.name());
+        let views = if self.doc().is_some_and(|d| d.lang.is_some()) {
+            vec![(View::Words, "ui_words"), (View::Both, "ui_both"), (View::Code, "ui_code")]
+        } else {
+            vec![]
+        };
+        let edited = self.at.filter(|i| self.docs[*i].is_edited());
+        let update = matches!(self.updates.version, Some(news::Version::Ready(_)));
+
+        // Buttons must never lie on top of each other. What does not fit goes into one menu.
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let around = 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x;
+        let text = |t: &str, font: &egui::FontId| {
+            ui.painter().layout_no_wrap(t.to_string(), font.clone(), egui::Color32::WHITE).size().x
+        };
+        let button = |t: &str| text(t, &font) + around;
+        let square = 34.0 + ui.spacing().item_spacing.x;
+        let mut left = square + button(&self.t("ui_map")) + GAP;
+        left += views.iter().map(|(_, key)| button(&self.t(key))).sum::<f32>();
+        left += edited.map_or(0.0, |_| button(&self.t("ui_save")));
+        let restart = if update { button(&self.t("ui_update_restart")) } else { 0.0 };
+        let who = self.settings.account.as_ref().map_or(self.t("ui_sign_in"), |a| a.name.clone());
+        let language = button(&self.settings.prefs().language_name()).max(110.0) + 30.0;
+        let all = [&who, &ai, &self.t("ui_connect"), &self.t("ui_phone")].map(|t| button(t)).iter().sum::<f32>();
+        let all = all + square + language + restart;
+        let bold = theme::strong(14.0);
+        let room = ui.available_width() - left - GAP;
+        let named = text(&name, &bold) + around;
+        let roomy = room >= named.min(200.0) + all;
+        let few = square + button(&self.t("ui_more")) + 14.0;
+        let restart_fits = room >= 90.0 + few + restart;
+        let right = match (roomy, restart_fits) {
+            (true, _) => all,
+            (_, true) => few + restart,
+            _ => few,
+        };
+        let mut shown = name.clone();
+        while text(&shown, &bold) + around > (room - right).max(70.0) && shown.chars().count() > 2 {
+            shown = shown.chars().take(shown.chars().count() - 2).collect::<String>() + "…";
+        }
+
         ui.horizontal(|ui| {
             if back::arrow(ui, &self.t("ui_back")).clicked() {
                 self.back(ui.ctx());
             }
-            let name = self.project.as_ref().map(Project::name).unwrap_or_default();
-            if ui
-                .button(RichText::new(name).font(theme::strong(14.0)))
-                .on_hover_text(self.t("ui_open_folder"))
-                .clicked()
-            {
+            let hint = self.t("ui_open_folder");
+            let hint = if shown == name { hint } else { format!("{name}\n{hint}") };
+            let project = ui.button(RichText::new(shown).font(bold)).on_hover_text(hint);
+            if theme::named(project, &name).clicked() {
                 self.screen = Screen::Welcome;
             }
             let on_map = self.at.is_none() && self.fetching.is_none();
             if ui.selectable_label(on_map, self.t("ui_map")).clicked() {
                 self.leave_file();
             }
-            ui.add_space(12.0);
-            if self.doc().is_some_and(|d| d.lang.is_some()) {
-                for (v, key) in [(View::Words, "ui_words"), (View::Both, "ui_both"), (View::Code, "ui_code")] {
-                    if ui.selectable_label(self.view == v, self.t(key)).clicked() {
-                        self.view = v;
-                    }
+            ui.add_space(GAP);
+            for (v, key) in views {
+                if ui.selectable_label(self.view == v, self.t(key)).clicked() {
+                    self.view = v;
                 }
             }
-            if let Some(i) = self.at.filter(|i| self.docs[*i].is_edited())
+            if let Some(i) = edited.filter(|i| *i < self.docs.len())
                 && theme::primary(ui, self.t("ui_save")).clicked()
             {
                 self.save(i);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                self.account_menu(ui);
-                self.language_menu(ui);
-                let ai = self.ai().map_or(self.t("ui_choose_ai"), |a| a.name());
-                if ui.button(ai).on_hover_text(self.t("ui_your_ai")).clicked() {
-                    self.screen = Screen::ChooseAi;
+                if roomy {
+                    self.account_menu(ui);
+                    self.language_menu(ui);
+                    self.ways_out(ui, &ai);
+                    self.update_button(ui);
+                    return;
                 }
-                if ui.button(self.t("ui_connect")).clicked() {
-                    self.connect_open = true;
+                let more = RichText::new(self.t("ui_more"));
+                let more = if update && !restart_fits { more.color(theme::colors(ui).accent) } else { more };
+                ui.menu_button(more, |ui| {
+                    if !restart_fits {
+                        self.update_button(ui);
+                    }
+                    self.ways_out(ui, &ai);
+                    let language = self.settings.prefs().language_name();
+                    let menu = ui.menu_button(language, |ui| self.languages(ui)).response;
+                    theme::named(menu, &self.t("ui_language"));
+                    self.account_button(ui);
+                });
+                self.theme_button(ui);
+                if restart_fits {
+                    self.update_button(ui);
                 }
-                if ui.button(self.t("ui_phone")).clicked() {
-                    self.phone_open = true;
-                }
-                self.update_button(ui);
             });
         });
     }
 
+    /// The buttons that lead to an AI, another program or a phone.
+    fn ways_out(&mut self, ui: &mut Ui, ai: &str) {
+        if ui.button(ai).on_hover_text(self.t("ui_your_ai")).clicked() {
+            self.screen = Screen::ChooseAi;
+        }
+        if ui.button(self.t("ui_connect")).clicked() {
+            self.connect_open = true;
+        }
+        if ui.button(self.t("ui_phone")).clicked() {
+            self.phone_open = true;
+        }
+    }
+
     fn language_menu(&mut self, ui: &mut Ui) {
-        let now = self.settings.prefs().language;
         let shown = self.settings.prefs().language_name();
-        let mut chosen = None;
-        let menu = egui::ComboBox::from_id_salt("language").selected_text(shown).width(110.0).show_ui(ui, |ui| {
-            for (code, book) in crate::words::built_in() {
-                if ui.selectable_label(*code == now, &book.name).clicked() {
-                    chosen = Some(code.clone());
-                }
-            }
-            ui.separator();
-            if ui.selectable_label(false, self.t("ui_other_language")).clicked() {
-                self.language_open = Some(String::new());
-            }
-        });
+        let menu = egui::ComboBox::from_id_salt("language").selected_text(shown).width(110.0);
+        let menu = menu.show_ui(ui, |ui| self.languages(ui));
         theme::named(menu.response, &self.t("ui_language"));
+    }
+
+    fn languages(&mut self, ui: &mut Ui) {
+        let now = self.settings.prefs().language;
+        let mut chosen = None;
+        for (code, book) in crate::words::built_in() {
+            if ui.selectable_label(*code == now, &book.name).clicked() {
+                chosen = Some(code.clone());
+            }
+        }
+        ui.separator();
+        if ui.selectable_label(false, self.t("ui_other_language")).clicked() {
+            self.language_open = Some(String::new());
+        }
         if let Some(c) = chosen.filter(|c| *c != now) {
             self.change_settings(|s| s.prefs_mut().language = c);
             self.language_changed();
@@ -836,6 +987,11 @@ impl App {
         }
     }
 
+    fn leave(&mut self, ctx: &egui::Context) {
+        self.may_leave = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
     fn windows(&mut self, ctx: &egui::Context) {
         self.phone_window(ctx);
         self.moving_window(ctx);
@@ -857,21 +1013,24 @@ impl App {
                 ui.set_width(560.0);
                 theme::title(ui, self.t("ui_connect"), 20.0);
                 theme::muted(ui, self.t("ui_connect_body"));
-                for (label, text) in [("ui_connect_claude", &claude), ("ui_connect_json", &json)] {
-                    ui.add_space(10.0);
-                    ui.label(self.t(label));
-                    theme::card(ui).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.add(
-                            egui::Label::new(RichText::new(text.as_str()).monospace().size(12.5))
-                                .wrap()
-                                .selectable(true),
-                        );
-                        if ui.button(self.t("ui_copy")).clicked() {
-                            ui.ctx().copy_text(text.clone());
-                        }
-                    });
-                }
+                let steps = |ui: &mut Ui| {
+                    for (label, text) in [("ui_connect_claude", &claude), ("ui_connect_json", &json)] {
+                        ui.add_space(10.0);
+                        ui.label(self.t(label));
+                        theme::card(ui).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(
+                                egui::Label::new(RichText::new(text.as_str()).monospace().size(12.5))
+                                    .wrap()
+                                    .selectable(true),
+                            );
+                            if ui.button(self.t("ui_copy")).clicked() {
+                                ui.ctx().copy_text(text.clone());
+                            }
+                        });
+                    }
+                };
+                tall(ui, steps);
                 ui.add_space(10.0);
                 ui.label(self.t("ui_connect_after"));
                 ui.add_space(6.0);
@@ -917,9 +1076,11 @@ impl App {
             });
             let (save, leave, stay) = modal.inner;
             let edited: Vec<usize> = (0..self.docs.len()).filter(|i| self.docs[*i].is_edited()).collect();
-            if leave || (save && edited.into_iter().all(|i| self.save(i))) {
-                self.may_leave = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            if save && self.is_online() {
+                self.leaving = false;
+                self.settle(files::After::Leave);
+            } else if leave || (save && edited.into_iter().all(|i| self.save(i))) {
+                self.leave(ctx);
             } else if stay || save || modal.should_close() {
                 self.leaving = false;
                 self.updates.start_again = false;
@@ -937,6 +1098,12 @@ impl App {
             }
         }
     }
+}
+
+/// Scrolls what does not fit into the window, with room for what is above and below it.
+fn tall<R>(ui: &mut Ui, show: impl FnOnce(&mut Ui) -> R) -> R {
+    let most = (ui.ctx().content_rect().height() - 260.0).max(120.0);
+    egui::ScrollArea::vertical().max_height(most).auto_shrink([false, true]).show(ui, show).inner
 }
 
 fn window(name: &str, ctx: &egui::Context) -> egui::Modal {
@@ -957,6 +1124,11 @@ impl eframe::App for App {
         self.hear(&ctx);
         self.watch(&ctx);
         self.pump(&ctx);
+        let dark = self.settings.prefs().dark;
+        if self.dark != Some(dark) {
+            self.dark = Some(dark);
+            self.apply_theme(&ctx);
+        }
         let book = self.book();
         if let Some(d) = self.doc_mut()
             && d.edited.is_some_and(|t| t.elapsed() > SETTLE)
@@ -984,6 +1156,9 @@ impl eframe::App for App {
 
     fn on_exit(&mut self) {
         self.set_up.stop.store(true, Ordering::Relaxed);
+        self.keep_typing();
+        // The questions end with this program, so nobody is working on these flags any more.
+        crate::work::give_up();
         if self.updates.start_again
             && let Some(place) = crate::update::place()
             && let Err(e) = crate::update::start(&place)

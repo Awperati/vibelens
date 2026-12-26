@@ -28,7 +28,16 @@ fn comment_marks(lang: &str) -> &'static [&'static str] {
 }
 
 /// Comments that go on until an end mark.
-const LONG_COMMENTS: [(&str, &str); 4] = [("/*", "*/"), ("<!--", "-->"), ("<#", "#>"), ("{-", "-}")];
+fn long_comments(lang: &str) -> &'static [(&'static str, &'static str)] {
+    match lang {
+        "Haskell" => &[("{-", "-}")],
+        "PowerShell" => &[("<#", "#>")],
+        "Ruby" | "Shell" | "Elixir" | "R" | "Perl" | "Julia" | "Nim" | "Makefile" | "Dockerfile" | "GraphQL"
+        | "CMake" | "Clojure" | "Erlang" | "Visual Basic" | "Batch" => &[],
+        "HTML" | "Vue" | "Svelte" | "Astro" => &[("<!--", "-->"), ("/*", "*/")],
+        _ => &[("/*", "*/")],
+    }
+}
 
 struct Line<'a> {
     /// Without the space around it.
@@ -90,7 +99,7 @@ impl Outline<'_> {
     /// The last line of the comment that starts here.
     fn comment(&self, i: usize, end: usize) -> Option<usize> {
         let text = self.lines[i].text;
-        if let Some((open, close)) = LONG_COMMENTS.iter().find(|(open, _)| text.starts_with(open)) {
+        if let Some((open, close)) = long_comments(self.lang).iter().find(|(open, _)| text.starts_with(open)) {
             let ends = |j: &usize| {
                 let t = self.lines[*j].text;
                 if *j == i { t[open.len()..].contains(close) } else { t.contains(close) }
@@ -454,15 +463,20 @@ pub fn tokens(src: &str, lang: &'static str) -> Vec<(Range<usize>, Token)> {
         "when",
         "while",
     ];
-    let marks = comment_marks(lang);
+    let (marks, long) = (comment_marks(lang), long_comments(lang));
     let mut out = vec![];
     let mut at = 0;
+    let mut line_stop = 0;
     while let Some(c) = src[at..].chars().next() {
         let rest = &src[at..];
-        let line_end = rest.find('\n').unwrap_or(rest.len());
+        // Looked for once in each line: some files are a single, very long one.
+        if at >= line_stop {
+            line_stop = rest.find('\n').map_or(src.len(), |i| at + i.max(1));
+        }
+        let line_end = line_stop - at;
         // `#` and `//` also turn up inside words and web addresses.
         let fresh = src[..at].chars().next_back().is_none_or(char::is_whitespace);
-        let (len, token) = if let Some((open, close)) = LONG_COMMENTS.iter().find(|(o, _)| rest.starts_with(o)) {
+        let (len, token) = if let Some((open, close)) = long.iter().find(|(o, _)| rest.starts_with(o)) {
             let end = rest[open.len()..].find(close).map_or(rest.len(), |i| i + open.len() + close.len());
             (end, Some(Token::Comment))
         } else if fresh && marks.iter().any(|m| rest.starts_with(m)) {

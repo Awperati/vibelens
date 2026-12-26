@@ -74,6 +74,8 @@ struct Inside {
     folder: Option<PathBuf>,
     jobs: HashMap<(PathBuf, String, String), Job>,
     answered: VecDeque<(EndpointId, String, String)>,
+    /// Questions that are being worked on. A phone repeats itself when an answer takes long.
+    busy: Vec<(EndpointId, String)>,
 }
 
 pub struct Host {
@@ -95,6 +97,7 @@ impl Host {
                 folder: None,
                 jobs: HashMap::new(),
                 answered: VecDeque::new(),
+                busy: vec![],
             }),
             wake: Box::new(wake),
             reach,
@@ -290,15 +293,24 @@ impl Host {
             return problem("other", "not understood").to_string();
         };
         let once = q["once"].as_str().unwrap_or("").to_string();
-        if !once.is_empty()
-            && let Some((_, _, a)) = self.inside().answered.iter().find(|(i, o, _)| *i == id && *o == once)
-        {
-            return a.clone();
+        let me = (id, once.clone());
+        let since = Instant::now();
+        while !once.is_empty() {
+            let mut inside = self.inside();
+            if let Some((_, _, a)) = inside.answered.iter().find(|(i, o, _)| *i == id && *o == once) {
+                return a.clone();
+            }
+            if !inside.busy.contains(&me) || since.elapsed() > Duration::from_secs(300) {
+                inside.busy.push(me.clone());
+                break;
+            }
+            drop(inside);
+            std::thread::sleep(Duration::from_millis(50));
         }
         let answer = if q["op"] == "link" {
             self.link(id, &q)
-        } else if !Self::phones().iter().any(|p| p.id == id) {
-            problem("removed", "")
+        } else if let Some(no) = Self::stranger(id) {
+            no
         } else if q["op"] == "unlink" {
             let done = self.forget(id);
             (self.wake)();
@@ -312,12 +324,23 @@ impl Host {
         let text = answer.to_string();
         if !once.is_empty() {
             let mut i = self.inside();
+            i.busy.retain(|b| *b != me);
             i.answered.push_back((id, once, text.clone()));
             if i.answered.len() > KEPT_ANSWERS {
                 i.answered.pop_front();
             }
         }
         text
+    }
+
+    /// Why this phone gets no answer. A list that cannot be read just now is no reason to tell a
+    /// phone that it was removed, because then it forgets this computer.
+    fn stranger(id: EndpointId) -> Option<Value> {
+        match settings::load_file::<Known>(FILE) {
+            Ok(k) if k.phones.iter().any(|p| p.id == id) => None,
+            Ok(_) => Some(problem("removed", "")),
+            Err(e) => Some(problem("other", e)),
+        }
     }
 
     fn answer(self: &Arc<Self>, q: &Value) -> Result<Value, String> {
@@ -333,7 +356,7 @@ impl Host {
             "flags" => desk.flags()?,
             "flag" => desk.flag(file, q["key"].as_str().unwrap_or(""), q["wish"].as_str().unwrap_or(""), &q["then"])?,
             "wish" => desk.wish(id, q["wish"].as_str().unwrap_or(""), &q["then"])?,
-            "accept" => desk.accept(id)?,
+            "accept" => desk.accept(id, q["change"].as_str())?,
             "reopen" => desk.change(id, Flag::reopen)?,
             "done" => desk.change(id, |f| f.status = Status::Done)?,
             "delete" => desk.project.delete_flag(id).map(|()| json!({ "ok": true }))?,
@@ -539,7 +562,7 @@ impl Desk<'_> {
                 });
                 let mut out = json!({
                     "id": f.id, "file": f.file, "status": f.status.key(), "words": words, "wish": f.prompt,
-                    "messages": f.messages, "lost": place.is_none() && f.status != Status::Done,
+                    "foreign": f.foreign, "messages": f.messages, "lost": place.is_none() && f.status != Status::Done,
                 });
                 if f.status == Status::Proposed
                     && let Some(c) = page.and_then(|p| work::compare(&self.project, f, &p.text, self.prefs.book()))
@@ -550,6 +573,8 @@ impl Desk<'_> {
                     out["before"] = rows(&c.before).into();
                     out["after"] = rows(&c.after).into();
                     out["broken"] = c.broken.into();
+                    out["unsaid"] = c.unsaid.into();
+                    out["change"] = f.suggestion().into();
                     out["code"] = dedent(&c.code).into();
                 }
                 out
@@ -561,8 +586,7 @@ impl Desk<'_> {
     fn flag(&self, file: &str, key: &str, wish: &str, then: &Value) -> Result<Value, String> {
         let page = self.page(file)?;
         let item = page.items.iter().find(|i| i.key == key).ok_or("lost")?;
-        let code = page.text.get(item.bytes.clone()).unwrap_or("");
-        let flag = self.project.add_flag(file, item.start, item.end, code)?;
+        let flag = self.project.add_flag(file, item.start, item.end, &page.text, item.bytes.clone())?;
         self.wish(flag.id, wish, then)
     }
 
@@ -604,12 +628,9 @@ impl Desk<'_> {
         Ok(json!({ "id": id }))
     }
 
-    fn accept(&self, id: u32) -> Result<Value, String> {
-        let flag = self.project.flags()?.into_iter().find(|f| f.id == id).ok_or("lost")?;
-        if flag.status != Status::Proposed {
-            return Err("lost".into());
-        }
-        work::accept(&self.project, &flag)?;
+    /// `shown` names the suggestion on the phone's screen. Older apps do not send it.
+    fn accept(&self, id: u32, shown: Option<&str>) -> Result<Value, String> {
+        work::accept(&self.project, id, shown)?;
         Ok(json!({ "ok": true }))
     }
 

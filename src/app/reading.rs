@@ -18,6 +18,7 @@ enum Act {
     Retry,
     Rest,
     All(bool),
+    Clash(bool),
 }
 
 impl App {
@@ -28,22 +29,25 @@ impl App {
             return;
         }
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            // Lines up with the page below.
-            ui.add_space(((ui.available_width() - 780.0) / 2.0).max(20.0));
-            let hint = self.t("ui_find");
-            let field = ui.add(
-                egui::TextEdit::singleline(&mut self.find)
-                    .hint_text(&hint)
-                    .desired_width((ui.available_width() - 300.0).clamp(100.0, 220.0)),
-            );
-            theme::named(field, &hint);
-            if theme::quiet(ui, self.t("ui_open_all")).clicked() {
-                act = Some(Act::All(true));
-            }
-            if theme::quiet(ui, self.t("ui_close_all")).clicked() {
-                act = Some(Act::All(false));
-            }
+        // Lines up with the page below. In a small window the buttons go below the search.
+        let mut top = ui.available_rect_before_wrap();
+        top.min.x += ((top.width() - 780.0) / 2.0).max(20.0);
+        ui.scope_builder(UiBuilder::new().max_rect(top), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let hint = self.t("ui_find");
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut self.find)
+                        .hint_text(&hint)
+                        .desired_width((ui.available_width() - 300.0).clamp(100.0, 220.0)),
+                );
+                theme::named(field, &hint);
+                if theme::quiet(ui, self.t("ui_open_all")).clicked() {
+                    act = Some(Act::All(true));
+                }
+                if theme::quiet(ui, self.t("ui_close_all")).clicked() {
+                    act = Some(Act::All(false));
+                }
+            })
         });
         let shown = self.shown(at);
         let id = ("reading", self.docs[at].file.clone());
@@ -55,7 +59,9 @@ impl App {
                 ui.add_space(side);
                 ui.vertical(|ui| {
                     ui.set_width(width);
-                    self.clash_note(ui, at);
+                    if let Some(load) = self.clash_note(ui, at) {
+                        act = Some(Act::Clash(load));
+                    }
                     self.about(ui, at, &mut act);
                     ui.add_space(14.0);
                     if shown.is_empty() {
@@ -104,9 +110,10 @@ impl App {
         doc.open.get(&item.key).copied().unwrap_or(usual)
     }
 
-    fn clash_note(&mut self, ui: &mut Ui, at: usize) {
+    /// Says that another program changed the file. `true` to load that, `false` to keep one's own.
+    pub(super) fn clash_note(&self, ui: &mut Ui, at: usize) -> Option<bool> {
         if !self.docs[at].clash {
-            return;
+            return None;
         }
         let (mut load, mut keep) = (false, false);
         theme::card(ui).show(ui, |ui| {
@@ -116,15 +123,24 @@ impl App {
                 keep = ui.button(self.t("ui_keep_mine")).clicked();
             });
         });
+        (load || keep).then_some(load)
+    }
+
+    pub(super) fn settle_clash(&mut self, load: bool) {
         let book = self.book();
-        let fresh = self.project.as_ref().and_then(|p| p.read(&self.docs[at].file).ok());
-        let doc = &mut self.docs[at];
-        if keep {
-            doc.clash = false;
-        } else if load && let Some(text) = fresh {
-            doc.text = text.clone();
-            doc.saved = text;
-            doc.clash = false;
+        let (Some(p), Some(doc)) = (&self.project, self.at.and_then(|i| self.docs.get_mut(i))) else { return };
+        match p.read(&doc.file) {
+            Ok(now) => {
+                doc.modified = p.modified(&doc.file);
+                doc.saved = now;
+            }
+            // It is gone by now. What is on the screen is all there is.
+            Err(_) if !load => doc.saved.clear(),
+            Err(e) => return self.problem = Some(e),
+        }
+        doc.clash = false;
+        if load {
+            doc.text = doc.saved.clone();
             doc.read(book);
             self.load_words();
             self.plan();
@@ -191,6 +207,12 @@ impl App {
                 self.docs[at].code_shown.contains(&self.docs[at].items[i].key)
             );
             let top = ui.cursor().top();
+            if self.docs[at].show_picked && self.docs[at].picked == Some(i) {
+                self.docs[at].show_picked = false;
+                let h = self.docs[at].heights.get(&key).copied().unwrap_or(40.0);
+                let place = egui::Rect::from_min_size(ui.cursor().min, vec2(width, h));
+                ui.scroll_to_rect(place, Some(egui::Align::Center));
+            }
             if let Some(h) = self.docs[at].heights.get(&key).copied()
                 && (top > clip.bottom() || top + h < clip.top())
             {
@@ -371,6 +393,7 @@ impl App {
                 doc.picked = Some(i);
                 self.add_flag(at, i);
             }
+            Some(Act::Clash(load)) => self.settle_clash(load),
             Some(Act::All(open)) => {
                 let keys: Vec<String> = doc.items.iter().filter(|i| i.steps > 0).map(|i| i.key.clone()).collect();
                 doc.open = keys.into_iter().map(|k| (k, open)).collect();

@@ -199,7 +199,7 @@ fn from_first_launch_to_an_accepted_change() {
     h.run_steps(20);
     picture(&mut h, "4-whole-again");
     h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowLeft);
-    see(&mut h, "Search GitHub");
+    see(&mut h, "Search GitHub and GitLab");
     click(&mut h, "Back");
     see(&mut h, "Treasure");
 
@@ -245,7 +245,7 @@ fn from_first_launch_to_an_accepted_change() {
 
     // Another project is one press on this one's name away.
     click(&mut h, "game");
-    see(&mut h, "Search GitHub");
+    see(&mut h, "Search GitHub and GitLab");
     picture(&mut h, "9-other-project");
     click(&mut h, "Update by itself");
     assert!(vibelens::settings::load().unwrap().no_updates);

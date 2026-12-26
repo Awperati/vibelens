@@ -4,6 +4,7 @@ pub mod account;
 pub mod ai;
 pub mod app;
 pub mod github;
+pub mod gitlab;
 mod known;
 pub mod lang;
 pub mod links;

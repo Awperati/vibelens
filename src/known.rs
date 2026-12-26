@@ -220,12 +220,12 @@ fn logged(ctx: &Ctx, c: &Call) -> Option<Phrase> {
                 | "warn"
                 | "printerr"
                 | "print_debug"
-        ) | ("console", _)
+        ) | ("console", "log" | "info" | "warn" | "error" | "debug" | "trace" | "table" | "dir")
             | ("Debug", "Log" | "LogWarning" | "LogError")
             | ("Console", "WriteLine" | "Write")
-            | ("GD", _)
     );
-    if !is_log {
+    let godot = c.obj_text == "GD" && (c.name.starts_with("Print") || c.name.starts_with("Push"));
+    if !is_log && !godot {
         return None;
     }
     if c.name.ends_with('!') {
@@ -253,6 +253,9 @@ pub fn statement(ctx: &Ctx, c: &Call) -> Option<Phrase> {
     let on = c.obj.clone();
     let n = c.args.len();
     Some(match (c.obj_text.as_str(), c.name.as_str(), n) {
+        ("console", "clear", 0) => p("log_clear"),
+        // The usual helper of this name in web projects counts in milliseconds.
+        ("", "wait" | "sleep" | "delay", 1) if ctx.is_script() => p("wait_ms").with("n", e(0)),
         ("time", "sleep", 1) | ("task", "wait", 1) | ("", "wait" | "sleep" | "WaitForSeconds", 1) => {
             p("wait_seconds").with("n", e(0))
         }
@@ -289,10 +292,8 @@ pub fn statement(ctx: &Ctx, c: &Call) -> Option<Phrase> {
         (o, "change_scene_to_file" | "change_scene", 1) if o.contains("tree") => p("go_scene").with("x", e(0)),
         ("SceneManager", "LoadScene", 1..) => p("go_scene").with("x", e(0)),
         (o, "quit", _) if o.contains("tree") => p("quit"),
-        ("Application", "Quit", _)
-        | ("sys" | "process", "exit", _)
-        | ("love.event", "quit", _)
-        | ("pygame", "quit", _) => p("quit"),
+        ("Application", "Quit", _) | ("love.event", "quit", _) | ("pygame", "quit", _) => p("quit"),
+        ("sys" | "process", "exit", _) => p("quit_program"),
         ("pygame.display", "flip" | "update", _) => p("show_picture"),
         ("", "super", _) => p("usual_setup"),
         ("super()", "__init__", _) => p("usual_setup"),

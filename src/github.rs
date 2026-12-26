@@ -1,7 +1,8 @@
-//! Finding projects on GitHub and bringing one to this computer.
+//! Finding projects on GitHub, and bringing one from there or from GitLab to this computer.
 
 use crate::account::{base64url, encode};
 use crate::ai::{find, first_line, web};
+use crate::gitlab;
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -18,7 +19,7 @@ pub const GIT_PAGE: &str = "https://git-scm.com/downloads";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Repo {
-    /// `owner/name`.
+    /// `owner/name`, or `gitlab.com/group/name`.
     pub name: String,
     pub about: String,
     pub private: bool,
@@ -60,19 +61,22 @@ fn command(program: &str) -> Option<Command> {
 }
 
 pub(crate) fn get(url: &str, key: Option<&str>) -> Result<Value, String> {
-    let mut ask =
-        web(PATIENCE).get(url).header("User-Agent", "VibeLens").header("Accept", "application/vnd.github+json");
+    get_from("GitHub", url, key)
+}
+
+pub(crate) fn get_from(site: &str, url: &str, key: Option<&str>) -> Result<Value, String> {
+    let mut ask = web(PATIENCE).get(url).header("User-Agent", "VibeLens").header("Accept", "application/json");
     if let Some(k) = key {
         ask = ask.header("Authorization", format!("Bearer {k}"));
     }
-    let mut reply = ask.call().map_err(|e| format!("GitHub: {e}"))?;
+    let mut reply = ask.call().map_err(|e| format!("{site}: {e}"))?;
     let status = reply.status();
-    let text = reply.body_mut().read_to_string().map_err(|e| format!("GitHub: {e}"))?;
+    let text = reply.body_mut().read_to_string().map_err(|e| format!("{site}: {e}"))?;
     let json: Value = serde_json::from_str(&text).unwrap_or_default();
     if status.is_success() {
         return Ok(json);
     }
-    Err(format!("GitHub {}: {}", status.as_u16(), first_line(json["message"].as_str().unwrap_or("no reason given"))))
+    Err(format!("{site} {}: {}", status.as_u16(), first_line(json["message"].as_str().unwrap_or("no reason given"))))
 }
 
 fn repos(list: &Value) -> Vec<Repo> {
@@ -118,6 +122,9 @@ pub fn search(words: &str, key: Option<&str>) -> Result<Vec<Repo>, String> {
 
 fn search_at(api: &str, words: &str, key: Option<&str>) -> Result<Vec<Repo>, String> {
     let words = plain(words);
+    if words.starts_with(gitlab::SITE) {
+        return Ok(vec![]);
+    }
     // `owner/name` and copied addresses name one project.
     if let Some((owner, name)) = words.split_once('/') {
         let name = name.split('/').next().unwrap_or("").trim_end_matches(".git");
@@ -136,10 +143,20 @@ fn search_at(api: &str, words: &str, key: Option<&str>) -> Result<Vec<Repo>, Str
     Ok(repos(&get(&format!("{api}/search/repositories?per_page=20&q={}", encode(words.trim())), key)?["items"]))
 }
 
-fn plain(words: &str) -> &str {
+pub(crate) fn without_scheme(words: &str) -> &str {
     let w = words.trim();
     let w = w.strip_prefix("https://").or_else(|| w.strip_prefix("http://")).unwrap_or(w);
-    w.strip_prefix("www.").unwrap_or(w).strip_prefix("github.com/").unwrap_or(w)
+    let w = w.strip_prefix("www.").unwrap_or(w);
+    // Copied addresses often end in `?tab=…` or `#readme`. "c# editor" is not an address.
+    match w.find(['?', '#']) {
+        Some(i) if w[..i].contains('/') => &w[..i],
+        _ => w,
+    }
+}
+
+fn plain(words: &str) -> &str {
+    let w = without_scheme(words);
+    w.strip_prefix("github.com/").unwrap_or(w)
 }
 
 /// Whether what was typed fits: "lemon ai" finds `octocat/Lemon-AI`.
@@ -152,13 +169,20 @@ pub fn fits(repo: &Repo, words: &str) -> bool {
 
 /// Names come from the web and become part of a path and of a command.
 pub(crate) fn is_name(full: &str) -> bool {
-    let ok = |p: &str| {
-        !p.is_empty()
-            && !p.starts_with(['.', '-'])
-            && !p.ends_with('.')
-            && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-    };
-    full.split_once('/').is_some_and(|(a, b)| ok(a) && (ok(b) || b == ".github"))
+    full.split_once('/')
+        .is_some_and(|(a, b)| is_part(a) && (is_part(b) || b != ".git" && b.strip_prefix('.').is_some_and(is_part)))
+}
+
+pub(crate) fn is_part(p: &str) -> bool {
+    !p.is_empty()
+        && !p.starts_with(['.', '-'])
+        && !p.ends_with('.')
+        && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+/// Whether this names a project on GitHub or on GitLab.
+pub(crate) fn is_project(repo: &str) -> bool {
+    if repo.starts_with(gitlab::SITE) { gitlab::path(repo).is_some() } else { is_name(repo) }
 }
 
 /// The folder downloaded projects go to.
@@ -170,8 +194,7 @@ pub fn shelf() -> Option<PathBuf> {
 }
 
 fn place(shelf: &Path, repo: &str) -> PathBuf {
-    let (owner, name) = repo.split_once('/').unwrap_or(("", repo));
-    shelf.join(owner).join(name)
+    repo.split('/').fold(shelf.to_path_buf(), |at, part| at.join(part))
 }
 
 /// Where this project is, if it was downloaded before.
@@ -183,7 +206,12 @@ pub fn here(repo: &str) -> Option<PathBuf> {
 /// `carry` is a folder with flags and words that belong to it.
 pub fn bring(repo: &str, key: Option<&str>, stop: &AtomicBool, carry: Option<&Path>) -> Result<PathBuf, String> {
     let shelf = shelf().ok_or("no home folder")?;
-    bring_from(&format!("{SITE}/{repo}.git"), &shelf, repo, key, stop, carry)
+    // The key is for GitHub only.
+    let (from, key) = match gitlab::path(repo) {
+        Some(_) => (format!("https://{repo}.git"), None),
+        None => (format!("{SITE}/{repo}.git"), key),
+    };
+    bring_from(&from, &shelf, repo, key, stop, carry)
 }
 
 fn bring_from(
@@ -194,7 +222,7 @@ fn bring_from(
     stop: &AtomicBool,
     carry: Option<&Path>,
 ) -> Result<PathBuf, String> {
-    if !is_name(repo) {
+    if !is_project(repo) {
         return Err(format!("{repo} is not the name of a project"));
     }
     let to = place(shelf, repo);
@@ -249,10 +277,18 @@ fn bring_from(
     }
     if let Some(from) = carry {
         let into = inside.join(".vibelens");
+        // A project may hold links that lead out of it.
+        let is_link = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+        if is_link(&into) {
+            std::fs::remove_file(&into).map_err(|e| e.to_string())?;
+        }
         std::fs::create_dir_all(&into).map_err(|e| e.to_string())?;
         for f in std::fs::read_dir(from).map_err(|e| e.to_string())?.flatten() {
             let name = f.file_name().to_string_lossy().into_owned();
             if ["flags", "words-", "names-", "topics-"].iter().any(|s| name.starts_with(s)) {
+                if is_link(&into.join(&name)) {
+                    std::fs::remove_file(into.join(&name)).map_err(|e| e.to_string())?;
+                }
                 std::fs::copy(f.path(), into.join(&name)).map_err(|e| e.to_string())?;
             }
         }
@@ -312,6 +348,8 @@ mod tests {
             assert!(!is_name(bad), "{bad}");
         }
         assert!(is_name("octocat/Lemon-AI") && is_name("a/b.js"));
+        assert!(is_project("a/b") && is_project("gitlab.com/a/b/c") && !is_project("gitlab.com/a"));
+        assert_eq!(place(Path::new("s"), "gitlab.com/a/b"), Path::new("s").join("gitlab.com").join("a").join("b"));
     }
 
     #[test]

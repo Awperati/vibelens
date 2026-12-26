@@ -131,3 +131,77 @@ fn any_layout_keeps_steps_inside_their_block() {
         }
     }
 }
+
+/// Sentences that once said something untrue or left something out.
+#[test]
+fn nothing_important_is_left_out() {
+    let nots = format!("if ({}x) {{ go(); }}", "!".repeat(60));
+    let ands = format!("if ({}) {{ go(); }}", vec!["a"; 20_000].join(" && "));
+    for (file, code, wanted) in [
+        ("a.js", "sleep(500);", &["Wait 500 milliseconds"][..]),
+        ("a.py", "import time\ntime.sleep(5)", &["Wait 5 seconds"]),
+        ("a.cs", "class A { void F() { var s = $\"Score: {score:F2} pts\"; } }", &["Score: ", "score", " pts"]),
+        ("a.cpp", "void f() { if (c == '\"') { g(); } }", &["c is “\"”"]),
+        ("a.py", "x = \"#\"\ny = ''\nz = \"it's\"", &["“#”", "empty text", "“it's”"]),
+        ("a.rs", "fn f() { let s = r#\"a \"b\"\"#; }", &["“a \"b\"”"]),
+        ("a.js", "x = a ^ b;", &["a ^ b"]),
+        ("a.lua", "x = a ^ b", &["to the power of"]),
+        ("a.cs", "class A { void F() { x = grid[row, col]; } }", &["item row and col of grid"]),
+        ("a.py", "x = q[a, b]", &["item a and b of q"]),
+        ("a.py", "for a in b:\n    c()\nelse:\n    danger()", &["nothing stopped it early", "danger"]),
+        ("a.py", "while a:\n    c()\nelse:\n    danger()", &["nothing stopped it early", "danger"]),
+        ("a.rs", "fn f() { let Some(x) = y else { danger(); return; }; }", &["does not fit", "danger"]),
+        (
+            "a.cs",
+            "class A { int H { get { return h; } set { h = value; Danger(); } } }",
+            &["is read", "is changed", "danger"],
+        ),
+        ("a.gd", "var h: int = 5:\n\tset(value):\n\t\th = value\n\t\tdanger()\n", &["is changed", "danger"]),
+        (
+            "a.py",
+            "if __name__ == '__main__':\n    a()\nelse:\n    danger()",
+            &["started directly", "Otherwise", "danger"],
+        ),
+        ("a.js", "const o = { jump() { this.y -= 5 }, x: 1 };", &["details (jump and x: 1)", "Lower y by 5"]),
+        ("a.js", "switch (x) { case 1: a(); case 2: b(); break; }", &["go on with the next case"]),
+        (
+            "a.cs",
+            "class A { void F() { h.OnDeath += Die; h.OnDeath -= Die; } void Die() {} }",
+            &["on death happens, do die", "No longer"],
+        ),
+        ("a.py", "z = [x for row in g for x in row if x if x > 3]", &["each x in row", "x is more than 3", "x is on"]),
+        ("a.py", "with open(a) as f, open(b) as g:\n    pass", &["called f", "called g"]),
+        ("a.rs", "fn f() { println!(\"He said \\\"{}\\\"\", n); }", &["He said \"n\""]),
+        ("a.cpp", "#if 0\nint secret;\n#else\nint b;\n#endif", &["switched off", "Remember b"]),
+        ("a.js", "process.exit(1); console.clear(); x = 0XFF;", &["End the program", "Empty the log", "0XFF"]),
+        ("a.js", nots.as_str(), &["go"]),
+        ("a.js", ands.as_str(), &["go"]),
+    ] {
+        let text = read(file, code).0.replace(['‘', '’'], "");
+        for w in wanted {
+            assert!(
+                text.to_lowercase().contains(&w.to_lowercase()),
+                "{w:?} is missing for {file} {:.80}:\n{text:.600}",
+                code
+            );
+        }
+        assert!(!text.contains("secret"), "{text}");
+    }
+    let (once, _) = read("a.js", "switch (x) { case 1: a(); break; case 2: return; default: c(); }");
+    assert!(!once.contains("next case"), "{once}");
+}
+
+#[test]
+fn signs_in_code_are_not_taken_for_comments() {
+    let (text, _) = read(
+        "A.java",
+        "class A {\n    int[][] D = {\n        {-1, 0},\n        {1, 0}\n    };\n    void go() {\n        run();\n    }\n}\n",
+    );
+    assert!(text.contains("go"), "{text}");
+    let colours = reader::tokens("cp build/* out\necho hi # note\n", Some(Lang::Other("Shell")));
+    assert_eq!(colours.iter().filter(|(_, t)| *t == reader::Token::Comment).count(), 1);
+    let long = "a{color:red}".repeat(60_000);
+    let start = std::time::Instant::now();
+    reader::tokens(&long, Some(Lang::Other("CSS")));
+    assert!(start.elapsed().as_secs() < 3);
+}

@@ -1,6 +1,6 @@
 //! Linking a phone: a code to scan, and the phones that are allowed in.
 
-use super::{App, theme, window};
+use super::{App, tall, theme, window};
 use crate::phone::{Host, State};
 use eframe::egui::{self, Color32, RichText, Sense, Ui, vec2};
 
@@ -18,39 +18,41 @@ impl App {
             theme::title(ui, self.t("ui_phone_title"), 20.0);
             theme::muted(ui, self.t("ui_phone_body"));
             ui.add_space(10.0);
-            match &state {
-                State::Off | State::Failed(_) => {
-                    if let State::Failed(why) = &state {
-                        let text = self.fill("ui_problem", &[("why", why)]);
-                        ui.add(egui::Label::new(RichText::new(text).color(theme::colors(ui).flag)).wrap());
+            tall(ui, |ui| {
+                match &state {
+                    State::Off | State::Failed(_) => {
+                        if let State::Failed(why) = &state {
+                            let text = self.fill("ui_problem", &[("why", why)]);
+                            ui.add(egui::Label::new(RichText::new(text).color(theme::colors(ui).flag)).wrap());
+                        }
+                        if theme::primary(ui, self.t("ui_phone_turn_on")).clicked() {
+                            self.host.switch_on();
+                        }
                     }
-                    if theme::primary(ui, self.t("ui_phone_turn_on")).clicked() {
-                        self.host.switch_on();
+                    State::Starting => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(self.t("ui_phone_starting"));
+                        });
                     }
+                    State::Ready => self.invite(ui),
                 }
-                State::Starting => {
+                ui.add_space(10.0);
+                theme::title(ui, self.t("ui_phone_linked"), 13.0);
+                if self.phones.is_empty() {
+                    theme::muted(ui, self.t("ui_phone_none"));
+                }
+                for p in &self.phones {
                     ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(self.t("ui_phone_starting"));
+                        ui.label(&p.name);
+                        if theme::quiet(ui, self.t("ui_phone_remove")).clicked() {
+                            remove = Some(p.id);
+                        }
                     });
                 }
-                State::Ready => self.invite(ui),
-            }
-            ui.add_space(10.0);
-            theme::title(ui, self.t("ui_phone_linked"), 13.0);
-            if self.phones.is_empty() {
-                theme::muted(ui, self.t("ui_phone_none"));
-            }
-            for p in &self.phones {
-                ui.horizontal(|ui| {
-                    ui.label(&p.name);
-                    if theme::quiet(ui, self.t("ui_phone_remove")).clicked() {
-                        remove = Some(p.id);
-                    }
-                });
-            }
-            ui.add_space(6.0);
-            theme::muted(ui, self.t("ui_phone_relay"));
+                ui.add_space(6.0);
+                theme::muted(ui, self.t("ui_phone_relay"));
+            });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let close = theme::primary(ui, self.t("ui_close")).clicked();

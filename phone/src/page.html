@@ -431,7 +431,7 @@ const talk = f => f?.messages.map(m => el("p", {}, el("span", { class: "who" }, 
 function flagCard(f) {
   const act = (op, after) => async e => {
     e.target.disabled = true;
-    const a = await ask(op, { id: f.id });
+    const a = await ask(op, { id: f.id, change: f.change });
     if (sheet.open) sheet.close();
     await refresh();
     if (a.problem) s.notice = problemText(a); else if (after) s.notice = after;
@@ -450,10 +450,13 @@ function flagCard(f) {
     el("span", { class: "state" }, f.status === "ui_working" && el("span", { class: "spin" }), t(f.status)),
     el("button", { class: "place", onclick: () => openFile(f.file) }, f.file + (f.words ? " · " + f.words : "")),
     f.lost && el("p", { class: "warn small" }, t("ui_flag_lost")),
+    f.foreign && el("p", { class: "warn small" }, t("ui_flag_foreign")),
     f.wish && el("p", {}, f.wish), talk(f),
     f.after && el("div", { class: "compare stack" }, el("div", {}, el("h2", {}, t("ui_now")), rows(f.before)), el("div", {}, el("h2", {}, t("ui_after")), rows(f.after))),
+    f.after && !f.after.length && el("p", {}, t("ui_change_removed")),
     f.broken && el("p", { class: "warn" }, t("ui_change_broken")),
-    code, showCode, el("div", { class: "buttons" }, buttons()));
+    f.unsaid && el("p", { class: "warn" }, t("ui_change_unsaid")),
+    f.unsaid && f.code ? el("pre", {}, f.code) : [code, showCode], el("div", { class: "buttons" }, buttons()));
 }
 
 /* ---------------------------------------------------------------- start */

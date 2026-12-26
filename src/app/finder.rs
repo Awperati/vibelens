@@ -1,33 +1,37 @@
-//! Opening a project: a folder on this computer, or one found on GitHub.
+//! Opening a project: a folder on this computer, or one found on GitHub or GitLab.
 
 use super::start::{field, row, step};
 use super::{App, News, Stop, theme};
 use crate::github::{self, Repo};
-use crate::online;
+use crate::{gitlab, online};
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{self, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-/// Typing pauses this long before GitHub is asked.
+/// Typing pauses this long before a search.
 const PAUSE: Duration = Duration::from_millis(450);
 const SHOWN: usize = 12;
+/// GitLab answers more slowly. Its projects come below, so nothing moves that is already there.
+const BEFORE_GITLAB: usize = 8;
 
 #[derive(Default)]
 pub struct Finder {
     words: String,
     typed_at: Option<Instant>,
-    /// The words GitHub was last asked about.
+    /// The words of the last search.
     asked: String,
-    searching: bool,
+    /// Searches that have no answer yet.
+    searching: usize,
     found: Vec<Repo>,
+    found_gitlab: Vec<Repo>,
     /// The person's own projects. `None` until this computer's sign-in has been looked for.
     mine: Option<Vec<Repo>>,
     looking: bool,
     key: Option<String>,
     problem: Option<String>,
-    getting: Option<String>,
-    stop: Stop,
+    pub getting: Option<String>,
+    pub stop: Stop,
     /// The key being typed, while its steps are open.
     typing_key: Option<String>,
 }
@@ -51,20 +55,19 @@ impl App {
             }
         });
         ui.add_space(24.0);
-        self.find_on_github(ui);
+        self.find_online(ui);
         ui.add_space(20.0);
         self.version_line(ui);
     }
 
-    fn find_on_github(&mut self, ui: &mut Ui) {
+    fn find_online(&mut self, ui: &mut Ui) {
         theme::title(ui, self.t("ui_repo_title"), 17.0);
         if let Some(name) = self.finder.getting.clone() {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(self.fill("ui_opening", &[("name", &name)]));
                 if ui.button(self.t("ui_cancel")).clicked() {
-                    self.finder.stop.store(true, Ordering::Relaxed);
-                    self.finder.getting = None;
+                    self.stop_getting();
                 }
             });
             return;
@@ -81,7 +84,7 @@ impl App {
         if r.has_focus() && self.finder.mine.is_none() && !self.finder.looking {
             self.look_for_mine(ui.ctx());
         }
-        self.ask_github(ui.ctx());
+        self.search_online(ui.ctx());
 
         let words = self.finder.words.trim().to_string();
         let mut list: Vec<Repo> =
@@ -89,22 +92,31 @@ impl App {
         if self.finder.asked == words {
             let more: Vec<_> = self.finder.found.iter().filter(|x| !list.contains(x)).cloned().collect();
             list.extend(more);
-            list.truncate(SHOWN);
+            list.truncate(BEFORE_GITLAB);
+            list.extend(self.finder.found_gitlab.iter().take(SHOWN - list.len()).cloned());
         }
         let mut chosen = None;
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         for (i, repo) in list.iter().enumerate() {
-            let tag = match (github::here(&repo.name).is_some(), repo.private) {
-                (true, _) => self.t("ui_repo_here"),
-                (_, true) => self.t("ui_repo_private"),
-                _ => String::new(),
-            };
-            let about: String = repo.about.chars().take(120).collect();
-            if row(ui, &repo.name, &about, &tag, false) || (enter && i == 0 && !words.is_empty()) {
+            let mut tags = vec![];
+            let on_gitlab = gitlab::path(&repo.name);
+            if on_gitlab.is_some() {
+                tags.push(gitlab::NAME.to_string());
+            }
+            if github::here(&repo.name).is_some() {
+                tags.push(self.t("ui_repo_here"));
+            } else if repo.private {
+                tags.push(self.t("ui_repo_private"));
+            }
+            let about = short(&repo.about, 120);
+            let name = on_gitlab.unwrap_or(&repo.name);
+            // The same name can exist on both.
+            let pressed = ui.push_id(&repo.name, |ui| row(ui, name, &about, &tags.join(" · "), false)).inner;
+            if pressed || (enter && i == 0 && !words.is_empty()) {
                 chosen = Some(repo.name.clone());
             }
         }
-        let busy = self.finder.searching || self.finder.looking || self.finder.typed_at.is_some();
+        let busy = self.finder.searching > 0 || self.finder.looking || self.finder.typed_at.is_some();
         if busy {
             ui.spinner();
         } else if list.is_empty() && !words.is_empty() && self.finder.problem.is_none() {
@@ -175,7 +187,7 @@ impl App {
         });
     }
 
-    fn ask_github(&mut self, ctx: &egui::Context) {
+    fn search_online(&mut self, ctx: &egui::Context) {
         let Some(at) = self.finder.typed_at else { return };
         // Without knowing about a sign-in, the first search could miss private projects.
         if at.elapsed() < PAUSE || self.finder.looking {
@@ -187,29 +199,39 @@ impl App {
         let words = self.finder.words.trim().to_string();
         self.finder.asked = words.clone();
         self.finder.found.clear();
-        self.finder.searching = words.chars().count() >= 2;
-        if self.finder.searching {
-            let key = self.finder.key.clone();
+        self.finder.found_gitlab.clear();
+        self.finder.searching = 0;
+        if words.chars().count() >= 2 {
+            self.finder.searching = 2;
+            let (key, same) = (self.finder.key.clone(), words.clone());
             self.background(ctx, move || {
                 let list = github::search(&words, key.as_deref());
                 News::Repos(words, list)
             });
+            self.background(ctx, move || {
+                let list = gitlab::search(&same);
+                News::GitLab(same, list)
+            });
         }
+    }
+
+    /// A project that is still on its way will not be opened any more.
+    pub(super) fn stop_getting(&mut self) {
+        self.finder.stop.store(true, Ordering::Relaxed);
+        self.finder.getting = None;
     }
 
     fn bring(&mut self, ctx: &egui::Context, name: String) {
         if let Some(folder) = github::here(&name) {
             self.finder = Finder::default();
-            return self.open_folder(&folder);
+            self.open_folder(&folder);
+            return;
         }
         self.finder.problem = None;
         self.finder.getting = Some(name.clone());
         self.finder.stop = Stop::default();
         let stop = self.finder.stop.clone();
-        self.background(ctx, move || {
-            let folder = online::open(&name);
-            News::Brought(if stop.load(Ordering::Relaxed) { Err("cancelled".into()) } else { folder })
-        });
+        self.background(ctx, move || News::Brought(stop, online::open(&name)));
     }
 
     pub(super) fn hear_github(&mut self, news: News) {
@@ -226,14 +248,21 @@ impl App {
                 }
             }
             News::Repos(words, list) if words == self.finder.asked => {
-                self.finder.searching = false;
+                self.finder.searching = self.finder.searching.saturating_sub(1);
                 match list {
                     Ok(l) => self.finder.found = l,
                     Err(e) => self.finder.problem = Some(e),
                 }
             }
-            News::Brought(Err(e)) if e == "cancelled" => {}
-            News::Brought(result) => {
+            News::GitLab(words, list) if words == self.finder.asked => {
+                self.finder.searching = self.finder.searching.saturating_sub(1);
+                match list {
+                    Ok(l) => self.finder.found_gitlab = l,
+                    Err(e) => self.finder.problem = Some(e),
+                }
+            }
+            News::Brought(stop, _) if stop.load(Ordering::Relaxed) => {}
+            News::Brought(_, result) => {
                 self.finder.getting = None;
                 match result {
                     Ok(folder) => {
@@ -246,6 +275,15 @@ impl App {
             _ => {}
         }
     }
+}
+
+/// The start of a long text, up to a whole word.
+fn short(text: &str, most: usize) -> String {
+    let Some((end, _)) = text.char_indices().nth(most) else { return text.to_string() };
+    let cut = &text[..end];
+    // Some languages have no spaces between words.
+    let cut = cut.rsplit_once(' ').map_or(cut, |(whole, _)| whole);
+    format!("{}…", cut.trim_end_matches([' ', ',', '.', '-', ':']))
 }
 
 #[derive(Clone, Copy)]
@@ -300,4 +338,14 @@ fn magnifier(ui: &Ui, c: Pos2) {
     let ink = Stroke::new(2.0, theme::colors(ui).muted);
     ui.painter().circle_stroke(c, 6.0, ink);
     ui.painter().line_segment([c + Vec2::splat(4.4), c + Vec2::splat(9.0)], ink);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn long_texts_end_with_a_whole_word() {
+        assert_eq!(super::short("A small tool", 12), "A small tool");
+        assert_eq!(super::short("A small tool, and more", 16), "A small tool…");
+        assert_eq!(super::short("音楽プレーヤー", 3), "音楽プ…");
+    }
 }

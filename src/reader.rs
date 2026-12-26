@@ -7,7 +7,8 @@
 use crate::known;
 use crate::lang::Lang;
 use crate::words::{Arg, Phrase};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ops::Range;
 use tree_sitter::{Node, Parser, Point};
 
@@ -111,8 +112,13 @@ pub fn read(source: &str, lang: Lang) -> Reading {
     let Some(tree) = parser.parse(source, None) else {
         return Reading::default();
     };
-    let ctx =
-        Ctx { src: source, lang, unity: lang == Lang::CSharp && source.contains("UnityEngine"), depth: Cell::new(0) };
+    let ctx = Ctx {
+        src: source,
+        lang,
+        unity: lang == Lang::CSharp && source.contains("UnityEngine"),
+        depth: Cell::new(0),
+        known: RefCell::default(),
+    };
     let mut segments = ctx.block(tree.root_node());
     if lang == Lang::Html {
         let at = 0..source.lines().next().map_or(0, str::len);
@@ -178,6 +184,9 @@ pub(crate) struct Ctx<'a> {
     pub lang: Lang,
     pub unity: bool,
     depth: Cell<usize>,
+    /// Values that were worked out already. Conditions look at the same one from several sides,
+    /// which would double the work at every level.
+    known: RefCell<HashMap<(usize, bool), Arg>>,
 }
 
 /// A call, taken apart.
@@ -232,6 +241,10 @@ fn is_function(n: Node) -> bool {
 }
 
 impl<'a> Ctx<'a> {
+    pub fn is_script(&self) -> bool {
+        matches!(self.lang, Lang::JavaScript | Lang::TypeScript | Lang::Tsx | Lang::Html)
+    }
+
     pub fn text(&self, n: Node) -> &'a str {
         &self.src[n.byte_range()]
     }
@@ -356,9 +369,31 @@ impl<'a> Ctx<'a> {
             "declaration_list"
             | "template_declaration"
             | "linkage_specification"
-            | "preproc_ifdef"
-            | "preproc_if"
             | "file_scoped_namespace_declaration" => self.block(n),
+            "preproc_if" | "preproc_ifdef" | "preproc_else" | "preproc_elif" => {
+                let skip = self.field(n, &["condition", "name"]).map(|c| c.id());
+                let other = self.field(n, &["alternative"]);
+                let mut out = vec![];
+                if self.field(n, &["condition"]).is_some_and(|c| self.text(c).trim() == "0") {
+                    let mut off = self.seg(n, Kind::Note, p("switched_off"), vec![]);
+                    if let Some(o) = other {
+                        let end = self.src[..o.start_byte()].trim_end().len().max(off.bytes.start);
+                        off.bytes.end = end;
+                        off.end = off.start + self.src[off.bytes.clone()].matches('\n').count();
+                    }
+                    out.push(off);
+                } else {
+                    for c in named(n).into_iter().filter(|c| Some(c.id()) != skip && other != Some(*c)) {
+                        if is_comment(c) {
+                            self.comment(c, &mut out);
+                        } else {
+                            out.extend(self.stmt(c));
+                        }
+                    }
+                }
+                out.extend(other.into_iter().flat_map(|o| self.stmt(o)));
+                out
+            }
             "export_statement" => match self.field(n, &["declaration"]) {
                 Some(d) => self.stmt(d),
                 None => one(Kind::Setup, p("share").with("x", self.names_in(n))),
@@ -499,13 +534,13 @@ impl<'a> Ctx<'a> {
 
             // Decisions.
             "if_statement" | "if_expression" => {
-                if self.is_main_guard(n) {
-                    let body = self.body(self.field(n, &["consequence", "body"]));
-                    let mut s = self.seg(n, Kind::Event, p("ev_main_guard"), body);
-                    s.name = Some("main".into());
-                    return vec![s];
+                let mut chain = self.if_chain(n);
+                if self.is_main_guard(n)
+                    && let Some(s) = chain.first_mut()
+                {
+                    (s.kind, s.phrase, s.name) = (Kind::Event, p("ev_main_guard"), Some("main".into()));
                 }
-                self.if_chain(n)
+                chain
             }
             "switch_statement" | "match_statement" | "match_expression" | "switch_expression" => self.switch(n),
             "guard_statement" => vec![self.unknown(n)],
@@ -522,9 +557,9 @@ impl<'a> Ctx<'a> {
                 let body = self.body(self.field(n, &["body"]));
                 match self.field(n, &["condition"]) {
                     Some(c) if matches!(strip(self.text(c)), "true" | "True" | "1") => {
-                        many(Kind::Repeat, p("forever"), body)
+                        self.with_else(n, many(Kind::Repeat, p("forever"), body))
                     }
-                    Some(c) => many(Kind::Repeat, p("while").with("cond", self.cond(c)), body),
+                    Some(c) => self.with_else(n, many(Kind::Repeat, p("while").with("cond", self.cond(c)), body)),
                     None => vec![self.unknown(n)],
                 }
             }
@@ -726,15 +761,15 @@ impl<'a> Ctx<'a> {
         vec![self.seg(n, Kind::Do, phrase, children)]
     }
 
-    fn stream(&self, n: Node<'a>, parts: &mut Vec<Node<'a>>) -> String {
-        if n.kind() == "binary_expression"
+    fn stream(&self, mut n: Node<'a>, parts: &mut Vec<Node<'a>>) -> String {
+        while n.kind() == "binary_expression"
             && self.operator(n) == "<<"
             && let (Some(l), Some(r)) = (self.field(n, &["left"]), self.field(n, &["right"]))
         {
-            let head = self.stream(l, parts);
             parts.push(r);
-            return head;
+            n = l;
         }
+        parts.reverse();
         self.text(n).to_string()
     }
 
@@ -778,7 +813,26 @@ impl<'a> Ctx<'a> {
             let (children, b) = self.value_with_steps(r);
             return vec![self.seg(n, Kind::Change, p("set").with("a", self.expr(l)).with("b", b), children)];
         }
+        if self.lang == Lang::CSharp && matches!(op, "+=" | "-=") && self.is_reaction(r) {
+            let (what, run) = (name(last_part(self.text(l))), self.arg(r));
+            let steps =
+                self.function_body(r).filter(|_| is_function(r)).map(|b| self.body(Some(b))).unwrap_or_default();
+            let phrase = match (op, steps.is_empty()) {
+                ("-=", _) => p("when_stop").with("x", what).with("f", run),
+                (_, false) => p("when").with("x", what),
+                _ => p("when_run").with("x", what).with("f", run),
+            };
+            return vec![self.seg(n, Kind::Event, phrase, steps)];
+        }
         vec![self.seg(n, Kind::Change, self.compound(l, op.trim_end_matches('='), r), vec![])]
+    }
+
+    /// Whether this is a recipe to run later rather than a number to add.
+    fn is_reaction(&self, r: Node<'a>) -> bool {
+        let title = last_part(self.text(r));
+        is_function(r)
+            || r.kind() == "identifier"
+                && ["void", "Task"].iter().any(|kind| self.src.contains(&format!("{kind} {title}(")))
     }
 
     fn compound(&self, l: Node<'a>, op: &str, r: Node<'a>) -> Phrase {
@@ -806,6 +860,17 @@ impl<'a> Ctx<'a> {
         {
             return (self.stmt(r), p("steps_below").into());
         }
+        if r.kind() == "object" {
+            let steps = named(r).into_iter().flat_map(|m| match m.kind() {
+                "method_definition" => self.function(m),
+                "pair" => match (self.field(m, &["key"]), self.field(m, &["value"])) {
+                    (Some(k), Some(v)) if is_function(v) => self.named_function(m, self.text(k), v),
+                    _ => vec![],
+                },
+                _ => vec![],
+            });
+            return (steps.collect(), self.value(r));
+        }
         if let Some(call) = self.call(r)
             && let Some(f) = call.args.iter().copied().find(|a| is_function(*a) && self.function_body(*a).is_some())
         {
@@ -819,6 +884,35 @@ impl<'a> Ctx<'a> {
     }
 
     fn memory(&self, n: Node<'a>) -> Vec<Segment> {
+        let mut out = self.memory_inner(n);
+        let Some(last) = out.last_mut() else { return out };
+        // What happens when it is read or changed: C# and GDScript keep that beside the value.
+        if let Some(all) = self.field(n, &["accessors", "setget"]) {
+            for a in named(all) {
+                let Some(body) = self.field(a, &["body"]) else { continue };
+                let reads = a.kind() == "get_body"
+                    || self
+                        .text(a)
+                        .split(['{', '='])
+                        .next()
+                        .is_some_and(|t| t.split_whitespace().last() == Some("get"));
+                let steps = match body.kind() {
+                    "arrow_expression_clause" => named(body).into_iter().flat_map(|e| self.expr_or_give(e)).collect(),
+                    _ => self.body(Some(body)),
+                };
+                last.children.push(self.seg(a, Kind::Event, p(if reads { "on_read" } else { "on_change" }), steps));
+            }
+        }
+        // Rust: `let Some(x) = y else { return };`
+        if self.lang == Lang::Rust
+            && let Some(alt) = self.field(n, &["alternative"])
+        {
+            last.children.push(self.seg(alt, Kind::Decision, p("no_fit"), self.body(Some(alt))));
+        }
+        out
+    }
+
+    fn memory_inner(&self, n: Node<'a>) -> Vec<Segment> {
         let decls: Vec<Node> =
             named(n).into_iter().filter(|c| matches!(c.kind(), "variable_declarator" | "init_declarator")).collect();
         // C# wraps the declarators once more; Lua wraps an assignment.
@@ -1277,6 +1371,13 @@ impl<'a> Ctx<'a> {
             {
                 children.pop();
             }
+            // Without a `break`, the steps of the next case follow.
+            if matches!(c.kind(), "switch_case" | "switch_default" | "case_statement")
+                && c.next_named_sibling().is_some()
+                && !steps.last().is_some_and(|s| self.leaves(*s))
+            {
+                children.push(self.seg(c, Kind::Do, p("falls_on"), vec![]));
+            }
             let values: Vec<Arg> = labels.iter().map(|l| self.pattern(*l)).collect();
             let default = values.is_empty() || labels.iter().any(|l| self.text(*l) == "_");
             let phrase = if default { p("default") } else { p("case").with("x", capped(values)) };
@@ -1287,6 +1388,21 @@ impl<'a> Ctx<'a> {
             _ => return vec![self.unknown(n)],
         };
         vec![self.seg(n, Kind::Decision, phrase, cases)]
+    }
+
+    /// Whether nothing after this step runs.
+    fn leaves(&self, n: Node<'a>) -> bool {
+        match n.kind() {
+            "break_statement" | "return_statement" | "throw_statement" | "continue_statement" | "goto_statement" => {
+                true
+            }
+            "if_statement" => {
+                let other = self.field(n, &["alternative"]).and_then(|a| named(a).into_iter().last());
+                self.field(n, &["consequence"]).is_some_and(|c| self.leaves(c)) && other.is_some_and(|o| self.leaves(o))
+            }
+            _ if is_block(n) => named(n).into_iter().rfind(|c| !is_comment(*c)).is_some_and(|c| self.leaves(c)),
+            _ => false,
+        }
     }
 
     fn pattern(&self, n: Node<'a>) -> Arg {
@@ -1335,7 +1451,18 @@ impl<'a> Ctx<'a> {
     fn for_loop(&self, n: Node<'a>) -> Vec<Segment> {
         let body = self.body(self.field(n, &["body"]));
         let phrase = self.for_phrase(n);
-        vec![self.seg(n, Kind::Repeat, phrase, body)]
+        self.with_else(n, vec![self.seg(n, Kind::Repeat, phrase, body)])
+    }
+
+    /// Python's loops can have an `else`, which runs when nothing stopped them early.
+    fn with_else(&self, n: Node<'a>, mut out: Vec<Segment>) -> Vec<Segment> {
+        let Some(alt) = self.field(n, &["alternative"]) else { return out };
+        if let (Some(s), Some(b)) = (out.first_mut(), self.field(n, &["body"])) {
+            self.end_at(s, b);
+        }
+        let steps = self.body(self.field(alt, &["body"]));
+        out.push(self.seg(alt, Kind::Decision, p("loop_else"), steps));
+        out
     }
 
     fn for_phrase(&self, n: Node<'a>) -> Phrase {
@@ -1539,14 +1666,14 @@ impl<'a> Ctx<'a> {
 
     fn names_in(&self, n: Node<'a>) -> Arg {
         let mut names = vec![];
-        fn walk<'a>(ctx: &Ctx<'a>, n: Node<'a>, out: &mut Vec<Arg>) {
-            if n.kind().ends_with("identifier") {
-                out.push(name(ctx.text(n)));
+        let mut left: Vec<Node> = named(n).into_iter().filter(|c| c.kind() != "object").rev().collect();
+        while let Some(c) = left.pop() {
+            if c.kind().ends_with("identifier") {
+                names.push(name(self.text(c)));
             } else {
-                named(n).into_iter().for_each(|c| walk(ctx, c, out));
+                left.extend(named(c).into_iter().rev());
             }
         }
-        named(n).into_iter().filter(|c| c.kind() != "object").for_each(|c| walk(self, c, &mut names));
         if names.is_empty() { self.code(n) } else { capped(names) }
     }
 
@@ -1588,6 +1715,38 @@ impl<'a> Ctx<'a> {
 
     /// An expression read as something that is true or false.
     pub fn cond(&self, n: Node<'a>) -> Arg {
+        self.once(n, true)
+    }
+
+    /// Works a value or a condition out, unless that was done before.
+    fn once(&self, n: Node<'a>, cond: bool) -> Arg {
+        if self.depth.get() > MAX_DEPTH {
+            return self.code(n);
+        }
+        let logic = matches!(
+            n.kind(),
+            "binary_expression"
+                | "binary_operator"
+                | "boolean_operator"
+                | "unary_expression"
+                | "unary_operator"
+                | "not_operator"
+                | "prefix_unary_expression"
+                | "parenthesized_expression"
+        );
+        if logic && let Some(x) = self.known.borrow().get(&(n.id(), cond)) {
+            return x.clone();
+        }
+        self.depth.set(self.depth.get() + 1);
+        let out = if cond { self.cond_inner(n) } else { self.expr_inner(n) };
+        self.depth.set(self.depth.get() - 1);
+        if logic {
+            self.known.borrow_mut().insert((n.id(), cond), out.clone());
+        }
+        out
+    }
+
+    fn cond_inner(&self, n: Node<'a>) -> Arg {
         match n.kind() {
             "condition_clause" | "parenthesized_expression" if named(n).len() == 1 => {
                 return self.cond(named(n)[0]);
@@ -1653,13 +1812,7 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn expr(&self, n: Node<'a>) -> Arg {
-        if self.depth.get() > MAX_DEPTH {
-            return self.code(n);
-        }
-        self.depth.set(self.depth.get() + 1);
-        let out = self.expr_inner(n);
-        self.depth.set(self.depth.get() - 1);
-        out
+        self.once(n, false)
     }
 
     fn expr_inner(&self, n: Node<'a>) -> Arg {
@@ -1747,7 +1900,9 @@ impl<'a> Ctx<'a> {
                     .field(n, &["value", "argument", "expression"])
                     .or_else(|| named(n).into_iter().find(|c| c.kind() != "mutable_specifier"));
                 match inner {
-                    Some(_) if n.kind() == "variable_list" && named(n).len() > 1 => self.list(&named(n)),
+                    Some(_) if matches!(n.kind(), "variable_list" | "with_clause") && named(n).len() > 1 => {
+                        self.list(&named(n))
+                    }
                     Some(i) => self.expr(i),
                     None => self.code(n),
                 }
@@ -1777,7 +1932,8 @@ impl<'a> Ctx<'a> {
                     _ => self.code(n),
                 }
             }
-            "shorthand_field_initializer" | "method_definition" => name(strip_generic(t)),
+            "method_definition" => name(self.field(n, &["name"]).map_or(t, |c| self.text(c))),
+            "shorthand_field_initializer" => name(strip_generic(t)),
             "spread_element" | "list_splat" | "dictionary_splat" => match named(n).first() {
                 Some(x) => p("everything_in").with("x", self.expr(*x)).into(),
                 None => self.code(n),
@@ -1893,16 +2049,31 @@ impl<'a> Ctx<'a> {
                 p(key).with("items", self.list(&items)).into()
             }
             "list_comprehension" | "generator_expression" | "set_comprehension" => {
-                let clause = self.child(n, &["for_in_clause"]);
-                let parts = clause.and_then(|c| Some((self.field(c, &["left"])?, self.field(c, &["right"])?)));
-                let (Some(body), Some((l, r))) = (self.field(n, &["body"]), parts) else { return self.code(n) };
-                let base = p("list_built")
-                    .with("x", self.expr(body))
-                    .with("item", self.loop_vars(l))
-                    .with("list", self.expr(r));
-                match self.child(n, &["if_clause"]).and_then(|c| named(c).into_iter().next()) {
-                    Some(c) => p("only_if").with("x", base).with("cond", self.cond(c)).into(),
-                    None => base.into(),
+                let Some(body) = self.field(n, &["body"]) else { return self.code(n) };
+                let (mut out, mut only): (Option<Phrase>, Option<Arg>) = (None, None);
+                for c in named(n) {
+                    match (c.kind(), self.field(c, &["left"]), self.field(c, &["right"])) {
+                        ("for_in_clause", Some(l), Some(r)) => {
+                            let next = match out.take() {
+                                None => p("list_built").with("x", self.expr(body)),
+                                Some(before) => p("and_each").with("x", before),
+                            };
+                            out = Some(next.with("item", self.loop_vars(l)).with("list", self.expr(r)));
+                        }
+                        ("if_clause", ..) => {
+                            let Some(x) = named(c).first().map(|x| self.cond(*x)) else { continue };
+                            only = Some(match only.take() {
+                                None => x,
+                                Some(before) => p("and").with("a", before).with("b", x).into(),
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+                match (out, only) {
+                    (Some(x), Some(cond)) => p("only_if").with("x", x).with("cond", cond).into(),
+                    (Some(x), None) => x.into(),
+                    _ => self.code(n),
                 }
             }
             "range_expression" => match named(n)[..] {
@@ -1977,7 +2148,9 @@ impl<'a> Ctx<'a> {
             "/" => "divided",
             "//" => "divided_whole",
             "%" => "remainder",
-            "**" | "^" if self.lang != Lang::CSharp && self.lang != Lang::Cpp => "power",
+            "**" => "power",
+            // Everywhere else this sign means something no plain sentence covers.
+            "^" if self.lang == Lang::Lua => "power",
             "==" | "===" | "is" => "equal",
             "!=" | "!==" | "~=" | "is not" => "not_equal",
             "<" => "less",
@@ -2018,12 +2191,26 @@ impl<'a> Ctx<'a> {
         let holes: Vec<Node> =
             named(n).into_iter().filter(|c| matches!(c.kind(), "interpolation" | "template_substitution")).collect();
         let t = self.text(n);
-        let open = t.find(['"', '\'', '`']).map_or(0, |i| {
-            let q = t.as_bytes()[i] as char;
-            i + t[i..].chars().take_while(|c| *c == q).count().clamp(1, 3)
-        });
-        // An empty string is two quotes in a row, not an opening one.
-        let inner_end = t.trim_end_matches(['"', '\'', '`', '#']).len();
+        // In front of the quote there can be letters and signs: `f"`, `r#"`, `$@"`, `&"`.
+        let quote = t
+            .find(['"', '\'', '`'])
+            .filter(|i| t[..*i].chars().all(|c| c.is_ascii_alphanumeric() || "#$@&^".contains(c)));
+        let (open, inner_end) = match quote {
+            None => (0, t.len()),
+            Some(i) => {
+                let q = t[i..].chars().next().unwrap_or('"');
+                let run = t[i..].chars().take_while(|c| *c == q).count();
+                // Two quotes in a row are an empty text, three open a long one.
+                let wide = if run >= 3 { 3 } else { 1 };
+                if run == 2 || run >= 6 {
+                    return p("empty_text").into();
+                }
+                let hashes = if self.lang == Lang::Rust { t[..i].matches('#').count() } else { 0 };
+                let close = t.len().saturating_sub(hashes + wide);
+                let closed = close >= i + wide && t.is_char_boundary(close) && t[close..].starts_with(q);
+                (i + wide, if closed { close } else { t.trim_end_matches(q).len() })
+            }
+        };
         if inner_end <= open {
             return p("empty_text").into();
         }
@@ -2038,7 +2225,8 @@ impl<'a> Ctx<'a> {
             if h.start_byte() >= at {
                 parts.push(Arg::Value(one_line(&self.src[at..h.start_byte()])));
             }
-            parts.push(named(h).first().map_or_else(|| self.code(h), |x| self.expr(*x)));
+            let inside = named(h).into_iter().find(|x| !x.kind().starts_with("interpolation_"));
+            parts.push(inside.map_or_else(|| self.code(h), |x| self.expr(x)));
             at = h.end_byte();
         }
         if end > at {
@@ -2081,17 +2269,17 @@ impl<'a> Ctx<'a> {
             .field(n, &["index", "field", "indices"])
             .or_else(|| self.fields(n, "subscript").into_iter().next())
             .or(kids.last().copied());
+        let several = self.fields(n, "subscript");
         let (Some(o), Some(i)) = (obj, at) else { return self.code(n) };
         if o.id() == i.id() || i.kind() == "slice" {
             return self.code(n);
         }
-        let i = match i.kind() {
-            "bracketed_argument_list" | "subscript_argument_list" | "subscript_arguments" => {
-                named(i).first().copied().unwrap_or(i)
-            }
-            _ => i,
+        let at = match i.kind() {
+            "bracketed_argument_list" | "subscript_argument_list" | "subscript_arguments" => named(i),
+            _ if several.len() > 1 => several,
+            _ => vec![i],
         };
-        p("item_of").with("i", self.expr(i)).with("list", self.expr(o)).into()
+        p("item_of").with("i", self.list(&at)).with("list", self.expr(o)).into()
     }
 
     /// GDScript keeps `a.b(c).d` as one flat list. Reads its first `count` parts.
@@ -2280,20 +2468,26 @@ impl<'a> Ctx<'a> {
         let Some(rest) = inside.strip_prefix('"') else {
             return Arg::Code(shorten(inside));
         };
-        let Some(close) = rest.find('"') else { return Arg::Code(shorten(inside)) };
+        let mut skip = false;
+        let close = rest.char_indices().find(|(_, c)| {
+            let done = *c == '"' && !skip;
+            skip = *c == '\\' && !skip;
+            done
+        });
+        let Some((close, _)) = close else { return Arg::Code(shorten(inside)) };
         let mut values = rest[close + 1..].split(',').map(str::trim).filter(|s| !s.is_empty());
         let mut parts = vec![Arg::Value("“".into())];
         let mut text = &rest[..close];
         while let Some(open) = text.find('{') {
             let Some(end) = text[open..].find('}') else { break };
-            parts.push(Arg::Value(text[..open].to_string()));
+            parts.push(Arg::Value(text[..open].replace("\\\"", "\"")));
             let hole = text[open + 1..open + end].split(':').next().unwrap_or("");
             let raw = if hole.is_empty() { values.next().unwrap_or("?") } else { hole };
             let simple = raw.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.');
             parts.push(if simple { name(last_part(raw)) } else { Arg::Code(shorten(raw)) });
             text = &text[open + end + 1..];
         }
-        parts.push(Arg::Value(format!("{text}”")));
+        parts.push(Arg::Value(format!("{}”", text.replace("\\\"", "\""))));
         Arg::Seq(parts)
     }
 }
@@ -2326,7 +2520,7 @@ pub(crate) fn shorten(t: &str) -> String {
 
 fn clean_number(t: &str) -> String {
     let t = t.replace('_', "");
-    if t.starts_with("0x") || t.starts_with("0b") {
+    if ["0x", "0X", "0b", "0B", "0o", "0O"].iter().any(|s| t.starts_with(s)) {
         return t;
     }
     for suffix in ["f32", "f64", "i32", "u32", "i64", "u64", "usize", "u8"] {
@@ -2389,7 +2583,75 @@ pub fn faults(source: &str, lang: Lang) -> usize {
             stack.extend((0..n.child_count()).filter_map(|i| n.child(i)));
         }
     }
-    count
+    if matches!(lang, Lang::Python | Lang::GdScript) { count + crooked(source, lang) } else { count }
+}
+
+/// Lines that are not as far in as the ones above them ask for. Python and GDScript refuse to run
+/// those, but the grammars read past them.
+fn crooked(source: &str, lang: Lang) -> usize {
+    let quiet = tokens(source, Some(lang)).into_iter().filter(|(_, t)| matches!(t, Token::Comment | Token::Text));
+    let mut quiet = quiet.map(|(r, _)| r).peekable();
+    let (mut count, mut open, mut colon, mut goes_on) = (0, 0usize, false, false);
+    let mut stack: Vec<&str> = vec![""];
+    let mut at = 0;
+    for line in source.split_inclusive('\n') {
+        let (start, end) = (at, at + line.len());
+        at = end;
+        while quiet.peek().is_some_and(|r| r.end <= start) {
+            quiet.next();
+        }
+        let inside = quiet.peek().is_some_and(|r| r.start < start);
+        // The line without its texts and comments. A text leaves a sign behind.
+        let mut bare = String::new();
+        let mut i = start;
+        while i < end {
+            match quiet.peek() {
+                Some(r) if r.start < end => {
+                    bare.push_str(&source[i.min(r.start)..r.start]);
+                    if !source[r.clone()].starts_with('#') {
+                        bare.push('x');
+                    }
+                    i = r.end.max(i);
+                    if r.end > end {
+                        break;
+                    }
+                    quiet.next();
+                }
+                _ => {
+                    bare.push_str(&source[i..end]);
+                    i = end;
+                }
+            }
+        }
+        let words = bare.trim();
+        if words.is_empty() {
+            continue;
+        }
+        if open == 0 && !goes_on && !inside {
+            let space = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
+            let top = stack.last().copied().unwrap_or("");
+            if space.len() > top.len() && space.starts_with(top) {
+                count += usize::from(!colon);
+                stack.push(space);
+            } else {
+                count += usize::from(colon);
+                while stack.len() > 1 && stack.last().is_some_and(|t| t.len() > space.len()) {
+                    stack.pop();
+                }
+                count += usize::from(stack.last() != Some(&space));
+            }
+        }
+        for c in words.chars() {
+            match c {
+                '(' | '[' | '{' => open += 1,
+                ')' | ']' | '}' => open = open.saturating_sub(1),
+                _ => {}
+            }
+        }
+        goes_on = words.ends_with('\\');
+        colon = open == 0 && words.ends_with(':');
+    }
+    count + usize::from(colon)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
