@@ -110,8 +110,12 @@ fn from_first_launch_to_an_accepted_change() {
     let address = pretend_ai();
 
     let folder = game.clone();
-    let mut h =
-        Harness::builder().with_size([1240.0, 820.0]).build_eframe(move |cc| App::new(&cc.egui_ctx, Some(folder)));
+    let mut window = Harness::builder().with_size([1240.0, 820.0]);
+    if std::env::var_os("VIBELENS_SHOTS").is_some() {
+        // The ribbon is drawn by the graphics card, which not every computer that runs tests has.
+        window = window.wgpu();
+    }
+    let mut h = window.build_eframe(move |cc| App::new(cc, Some(folder)));
     h.run_steps(3);
     see(&mut h, "OpenRouter");
     picture(&mut h, "1-choose");
@@ -119,7 +123,7 @@ fn from_first_launch_to_an_accepted_change() {
     click(&mut h, "OpenRouter");
     see(&mut h, "Connect");
     picture(&mut h, "2-openrouter");
-    click(&mut h, "‹ Back");
+    click(&mut h, "Back");
 
     // Any service with an address can be used, which is how the pretend AI comes in.
     click(&mut h, "Something else");
@@ -164,7 +168,39 @@ fn from_first_launch_to_an_accepted_change() {
     click(&mut h, "Sign in");
     see(&mut h, "Go on without an account");
     picture(&mut h, "4-account");
-    click(&mut h, "Go on without an account");
+    click(&mut h, "Back");
+    see(&mut h, "Treasure");
+
+    // Back goes one step out: from a file to the topic, to the whole map, to other projects.
+    picture(&mut h, "4-calm");
+    click(&mut h, "Graphics");
+    picture(&mut h, "4-graphics");
+    click(&mut h, "Quality");
+    h.run_steps(20);
+    assert!(vibelens::settings::load().unwrap().prefs().quality);
+    picture(&mut h, "4-glow");
+    h.get_all_by_label("Treasure").last().unwrap().click();
+    see(&mut h, "Connected to");
+    h.run_steps(20);
+    picture(&mut h, "4-glow-near");
+    h.get_all_by_label("About the coin (coin.gd)").last().unwrap().click();
+    click(&mut h, "Read it");
+    picture(&mut h, "4-zoom-a");
+    h.run_steps(1);
+    picture(&mut h, "4-zoom-b");
+    see(&mut h, "Open all steps");
+    click(&mut h, "Back");
+    picture(&mut h, "4-zoom-out");
+    until(&mut h, "the topic again", |h| h.query_by_label("Read it").is_some());
+    assert!(h.query_by_label("Open all steps").is_none());
+    click(&mut h, "Back");
+    until(&mut h, "the whole map", |h| h.query_by_label("Read it").is_none());
+    h.run_steps(20);
+    picture(&mut h, "4-whole-again");
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowLeft);
+    see(&mut h, "Search GitHub");
+    click(&mut h, "Back");
+    see(&mut h, "Treasure");
 
     // Opening a file is all it takes to have it translated.
     h.get_all_by_label("About the player (player.gd)").next().unwrap().click();
@@ -210,7 +246,10 @@ fn from_first_launch_to_an_accepted_change() {
     click(&mut h, "game");
     see(&mut h, "Search GitHub");
     picture(&mut h, "9-other-project");
-    click(&mut h, "‹ Back");
+    click(&mut h, "Performance");
+    assert!(!vibelens::settings::load().unwrap().prefs().quality);
+    picture(&mut h, "9-other-calm");
+    click(&mut h, "Back");
 
     click(&mut h, "Side by side");
     picture(&mut h, "9-both");

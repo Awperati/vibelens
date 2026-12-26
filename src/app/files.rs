@@ -192,7 +192,7 @@ impl App {
                 if self.fetching.as_ref() == Some(&file) {
                     self.fetching = None;
                     match result {
-                        Ok(()) => self.open_file(ctx, &file),
+                        Ok(()) => self.show_file(ctx, &file),
                         Err(e) => self.problem = Some(e),
                     }
                 }
@@ -206,7 +206,7 @@ impl App {
                     self.docs.retain(Doc::is_edited);
                     self.at = at.as_ref().and_then(|f| self.docs.iter().position(|d| d.file == *f));
                     if let Some(f) = at.filter(|_| self.at.is_none()) {
-                        self.open_file(ctx, &f);
+                        self.show_file(ctx, &f);
                     }
                 }
             }

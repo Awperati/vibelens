@@ -1,14 +1,17 @@
 //! The map: every topic of the project as an island of files, with lines between what is
 //! connected. It can be moved, zoomed and pressed.
 
+use super::back::Step;
+use super::glow::{Beam, Glow};
 use super::{App, theme};
 use crate::lang::Lang;
 use crate::links::Uses;
 use crate::names::Group;
 use eframe::egui::{
-    self, Align2, Color32, FontId, Id, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    self, Align2, Color32, FontId, Id, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 const CARD: Vec2 = vec2(178.0, 46.0);
 const GAP: f32 = 16.0;
@@ -27,6 +30,12 @@ const LEAST: Vec2 = vec2(820.0, 400.0);
 const CLOSEST: f32 = 2.2;
 /// What the card in the corner takes from the width.
 const CARD_ROOM: f32 = 350.0;
+/// How fast the map moves to where it should be.
+const PACE: f32 = 11.0;
+/// The part of a dive that is too small to be seen.
+const REST: f32 = 0.03;
+/// Seconds in which the text of a file appears.
+const APPEAR: f64 = 0.16;
 
 #[derive(Clone, PartialEq)]
 enum Pick {
@@ -41,6 +50,43 @@ struct Island {
     rect: Rect,
     /// Files that have no card.
     more: usize,
+}
+
+/// A place on the map to come back to.
+pub struct Spot {
+    layout: u64,
+    at: (Pos2, f32),
+    untouched: bool,
+    picked: Option<Pick>,
+}
+
+/// The way into a file, where its card grows into the page, or out of it again.
+struct Dive {
+    file: String,
+    card: Rect,
+    from: (Pos2, f32),
+    to: (Pos2, f32),
+    /// Where the map stays when this is over.
+    after: (Pos2, f32),
+    /// Falls from 1 to 0.
+    left: f32,
+    inward: bool,
+}
+
+impl Dive {
+    /// The zoom changes evenly and the card moves in a straight line on the screen.
+    fn now(&self) -> (Pos2, f32) {
+        let zoom = self.to.1 * (self.from.1 / self.to.1).powf(self.left);
+        let card = self.card.center();
+        let (a, b) = ((card - self.from.0) * self.from.1, (card - self.to.0) * self.to.1);
+        (card - (b + (a - b) * self.left) / zoom, zoom)
+    }
+
+    /// How much of the page the card has become, from 0 to 1.
+    fn page(&self) -> f32 {
+        let gone = ((1.0 - self.left) / (1.0 - REST)).clamp(0.0, 1.0);
+        if self.inward { gone * gone } else { (1.0 - gone) * (1.0 - gone) }
+    }
 }
 
 struct Card {
@@ -60,6 +106,10 @@ pub struct Map {
     ties: BTreeMap<(usize, usize), usize>,
     /// The strongest of them.
     main_ties: BTreeSet<(usize, usize)>,
+    /// Which way most of a tie goes. More than 0 is from the first island to the second.
+    ways: HashMap<(usize, usize), isize>,
+    /// How many lines each card has.
+    counts: Vec<usize>,
     used_by: HashMap<String, Vec<String>>,
     centre: Pos2,
     zoom: f32,
@@ -68,6 +118,15 @@ pub struct Map {
     untouched: bool,
     seen: Vec2,
     picked: Option<Pick>,
+    /// Which island each file is on, also those without a card.
+    home: HashMap<String, usize>,
+    /// Differs when things are in other places than before.
+    layout: u64,
+    dive: Option<Dive>,
+    /// The file that was just left. The map comes out of it when it is drawn.
+    leaving: Option<String>,
+    /// When a file took the place of the map.
+    landed: Option<f64>,
 }
 
 impl Map {
@@ -75,15 +134,124 @@ impl Map {
         self.built = false;
     }
 
+    pub fn is_entering(&self) -> bool {
+        self.dive.as_ref().is_some_and(|d| d.inward)
+    }
+
+    /// Whether something nearer than the whole map is shown, or something is chosen.
+    pub fn is_inside(&self) -> bool {
+        self.built && (!self.untouched || self.picked.is_some())
+    }
+
+    /// How visible a file is that was just entered. `None` when it is there.
+    pub fn shown(&mut self, ui: &Ui) -> Option<f32> {
+        let part = (ui.input(|i| i.time) - self.landed?) / APPEAR;
+        if part >= 1.0 {
+            self.landed = None;
+            return None;
+        }
+        ui.ctx().request_repaint();
+        Some(part.max(0.0) as f32)
+    }
+
+    /// Where the map is, or will be once it stops moving.
+    pub fn spot(&self) -> Spot {
+        let at = self.dive.as_ref().map(|d| d.after).or(self.goal).unwrap_or((self.centre, self.zoom));
+        Spot { layout: self.layout, at, untouched: self.untouched, picked: self.picked.clone() }
+    }
+
+    fn card_or_island(&self, file: &str) -> Option<Rect> {
+        self.card_of(file).map(|c| c.rect).or_else(|| Some(self.islands.get(*self.home.get(file)?)?.rect))
+    }
+
+    /// The view in which a card is as wide as the page.
+    fn filled(&self, card: Rect) -> (Pos2, f32) {
+        (card.center(), (self.seen.x / card.width()).max(0.02))
+    }
+
+    pub fn enter(&mut self, file: &str) {
+        self.leaving = None;
+        let Some(card) = self.card_or_island(file).filter(|_| self.built && self.zoom > 0.0) else { return };
+        let after = self.spot().at;
+        self.goal = None;
+        self.dive = Some(Dive {
+            file: file.into(),
+            card,
+            from: (self.centre, self.zoom),
+            to: self.filled(card),
+            after,
+            left: 1.0,
+            inward: true,
+        });
+    }
+
+    /// To a place from before, or to the whole map. `file` is what was open until now.
+    pub fn go_to(&mut self, spot: Option<Spot>, file: Option<String>) {
+        let entering = self.dive.take().is_some_and(|d| d.inward);
+        self.landed = None;
+        self.picked = None;
+        let at = match spot {
+            Some(s) => {
+                let same = s.layout == self.layout;
+                self.untouched = s.untouched || !same;
+                // The whole map is shown the way it is at first.
+                let keep = |p: &Pick| !self.untouched && (same || matches!(p, Pick::File(_)));
+                self.picked = s.picked.filter(keep);
+                (!self.untouched).then_some(s.at)
+            }
+            None => {
+                self.untouched = true;
+                None
+            }
+        };
+        let at = at.unwrap_or_else(|| self.fit(self.whole(), self.seen, 1.15));
+        if file.is_none() || entering {
+            self.goal = self.built.then_some(at);
+        } else {
+            (self.centre, self.zoom) = at;
+            self.goal = None;
+            self.leaving = file;
+        }
+    }
+
+    /// Starts the way out of the file that was open.
+    fn leave(&mut self) {
+        let Some(file) = self.leaving.take() else { return };
+        let Some(card) = self.card_or_island(&file) else { return };
+        let to = (self.centre, self.zoom);
+        let from = self.filled(card);
+        self.dive = Some(Dive { file, card, from, to, after: to, left: 1.0, inward: false });
+        (self.centre, self.zoom) = from;
+    }
+
+    /// One frame of a dive.
+    fn dive(&mut self, ui: &Ui) {
+        let Some(d) = &mut self.dive else { return };
+        d.left *= (-ui.input(|i| i.stable_dt).min(0.05) * PACE).exp();
+        (self.centre, self.zoom) = d.now();
+        if d.left < REST {
+            (self.centre, self.zoom) = d.after;
+            self.landed = d.inward.then(|| ui.input(|i| i.time));
+            self.dive = None;
+        }
+        ui.ctx().request_repaint();
+    }
+
     fn build(&mut self, groups: &[Group], uses: Option<&Uses>) {
         let old: Vec<String> = self.islands.iter().map(|i| i.name.clone()).collect();
+        // Things may move, so a dive ends where it would have ended.
+        let landed = self.dive.as_ref().filter(|d| d.inward).map_or(self.landed, |_| Some(f64::MIN));
+        let (centre, zoom) = self.dive.as_ref().map_or((self.centre, self.zoom), |d| d.after);
         *self = Map {
             built: true,
-            centre: self.centre,
-            zoom: self.zoom,
+            centre,
+            zoom,
             seen: self.seen,
             untouched: self.untouched,
             picked: self.picked.take(),
+            leaving: self.leaving.take(),
+            landed,
+            home: groups.iter().enumerate().flat_map(|(i, g)| g.files.iter().map(move |f| (f.clone(), i))).collect(),
             ..Map::default()
         };
         let home: HashMap<&str, usize> =
@@ -97,6 +265,7 @@ impl Map {
                 && a != b
             {
                 *self.ties.entry((a.min(b), a.max(b))).or_default() += 1;
+                *self.ways.entry((a.min(b), a.max(b))).or_default() += if a < b { 1 } else { -1 };
             }
         }
         for i in 0..groups.len() {
@@ -148,11 +317,21 @@ impl Map {
                 self.lines.push((a, b));
             }
         }
+        self.counts = vec![0; self.cards.len()];
+        for &(a, b) in &self.lines {
+            self.counts[a] += 1;
+            self.counts[b] += 1;
+        }
         let new = self.islands.iter().map(|i| i.name.clone()).collect::<Vec<_>>();
         if new != old {
             self.picked = self.picked.take().filter(|p| matches!(p, Pick::File(_)));
             self.untouched = true;
         }
+        let mut layout = DefaultHasher::new();
+        for i in &self.islands {
+            (&i.name, format!("{:?}", i.rect)).hash(&mut layout);
+        }
+        self.layout = layout.finish();
     }
 
     fn whole(&self) -> Rect {
@@ -253,18 +432,22 @@ impl App {
     pub(super) fn map_view(&mut self, ui: &mut Ui) {
         // Drawing needs the names, which belong to the rest of the window.
         let mut map = std::mem::take(&mut self.map);
-        self.draw_map(ui, &mut map);
+        let read = self.draw_map(ui, &mut map);
         self.map = map;
+        if let Some(f) = read {
+            self.open_file(ui.ctx(), &f);
+        }
     }
 
-    fn draw_map(&mut self, ui: &mut Ui, map: &mut Map) {
+    /// Returns the file the person wants to read.
+    fn draw_map(&mut self, ui: &mut Ui, map: &mut Map) -> Option<String> {
         let (p, dark) = (theme::colors(ui), ui.visuals().dark_mode);
         let view = ui.available_rect_before_wrap();
         if !map.built {
             map.build(&self.guide.groups.clone(), self.guide.uses.clone().as_deref());
         }
         let sea = ui.interact(view, Id::unique("map"), Sense::click_and_drag());
-        if map.zoom == 0.0 || (map.untouched && map.goal.is_none()) || map.seen != view.size() {
+        if map.zoom == 0.0 || (map.untouched && map.goal.is_none() && map.dive.is_none()) || map.seen != view.size() {
             let resized = map.seen != view.size() && !map.untouched && map.zoom > 0.0;
             if !resized {
                 (map.centre, map.zoom) = map.fit(map.whole(), view.size(), 1.15);
@@ -272,12 +455,31 @@ impl App {
             }
             map.seen = view.size();
         }
+        map.leave();
         self.move_map(ui, map, &sea, view);
 
         let (centre, zoom) = (map.centre, map.zoom);
         let to = |q: Pos2| view.center() + (q - centre) * zoom;
         let area = |r: Rect| Rect::from_min_max(to(r.min), to(r.max));
         let painter = ui.painter_at(view);
+        let glow = Glow { on: self.settings.prefs().quality, dark, time: ui.input(|i| i.time) };
+        // Everything floats around its place. A card floats with its island.
+        let far = if zoom < FAR { 6.0 } else { 3.5 };
+        let isles: Vec<Rect> =
+            map.islands.iter().enumerate().map(|(i, x)| area(x.rect).translate(glow.drift(i, far))).collect();
+        let spots: Vec<Rect> = (map.cards.iter().enumerate())
+            .map(|(i, c)| area(c.rect).translate(glow.drift(c.island, far) + glow.drift(i + 100, 1.6)))
+            .collect();
+        if glow.on {
+            // Someone who looks at another window needs fewer pictures.
+            let wait = if ui.input(|i| i.focused) { 16 } else { 40 };
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(wait));
+            glow.stars(&painter, view, centre, zoom, p.accent);
+            for (i, r) in isles.iter().enumerate() {
+                let strong = if dark { 0.13 } else { 0.10 } + 0.05 * glow.breath(i, 0.7);
+                glow.cloud(&painter, r.expand2(r.size() * 0.45), colour(i, dark), strong);
+            }
+        }
         let mut next: Option<Option<Pick>> = sea.clicked().then_some(None);
         let mut read = None;
 
@@ -291,8 +493,23 @@ impl App {
 
         for (&(a, b), &n) in &map.ties {
             let on = matches!(chosen, Some(Pick::Topic(t)) if t == a || t == b);
+            let main = map.main_ties.contains(&(a, b));
+            if glow.on {
+                let other = matches!(chosen, Some(Pick::Topic(_))) && !on;
+                let strong = match (on, main) {
+                    (true, _) => 1.0,
+                    (_, true) => 0.7,
+                    _ => 0.16,
+                } * if other || readable { 0.35 } else { 1.0 };
+                let (a, b) = if map.ways.get(&(a, b)).is_some_and(|w| *w < 0) { (b, a) } else { (a, b) };
+                let wide = (1.0 + (1.0 + n as f32).ln() * 0.55).min(4.0);
+                let colours = (colour(a, dark), colour(b, dark));
+                let (from, to) = (isles[a].center(), isles[b].center());
+                glow.beam(&painter, &Beam { from, to, colours, wide, strong, seed: a * 64 + b });
+                continue;
+            }
             // All lines at once would be a tangle. The strongest of each topic are always there.
-            if !on && !map.main_ties.contains(&(a, b)) {
+            if !on && !main {
                 continue;
             }
             let wide = (1.0 + (1.0 + n as f32).ln() * 1.1).min(7.0);
@@ -302,7 +519,7 @@ impl App {
         }
 
         for (i, island) in map.islands.iter().enumerate() {
-            let r = area(island.rect);
+            let r = isles[i];
             if !r.intersects(view) {
                 continue;
             }
@@ -311,16 +528,19 @@ impl App {
             theme::button_like(&response, &island.name);
             let on = chosen == Some(Pick::Topic(i));
             let edge = if on || response.hovered() || response.has_focus() { 2.5 } else { 1.2 };
-            let round = (14.0 * zoom).clamp(4.0, 18.0);
-            painter.rect(
-                r,
-                round,
-                mix(p.back, own, 0.10),
-                Stroke::new(edge, mix(p.back, own, 0.75)),
-                StrokeKind::Inside,
-            );
+            let round = (14.0 * zoom).clamp(if glow.on { 9.0 } else { 4.0 }, 18.0);
+            if glow.on {
+                let near = ui.ctx().animate_bool(response.id, on || response.hovered());
+                let strong = 0.22 + 0.10 * glow.breath(i, 0.9) + 0.3 * near;
+                let light = own.gamma_multiply(strong);
+                painter.add(egui::Shadow { offset: [0, 0], blur: 26, spread: 1, color: light }.as_shape(r, round));
+            }
+            glow.block(&painter, r, round, mix(p.back, own, 0.10), Stroke::new(edge, mix(p.back, own, 0.75)));
             if response.clicked() {
                 next = Some(Some(Pick::Topic(i)));
+                if !on {
+                    self.trail.push(Step::Map(map.spot()));
+                }
                 map.goal = Some(map.beside_card(island.rect, view.size()));
                 map.untouched = false;
             }
@@ -332,8 +552,17 @@ impl App {
         // Files that are on the screen can be pressed.
         let mut near = vec![];
         for (i, c) in map.cards.iter().enumerate() {
-            let r = area(c.rect);
-            if !r.intersects(view) || zoom < FAR {
+            let r = spots[i];
+            if !r.intersects(view) {
+                continue;
+            }
+            if zoom < FAR {
+                // From far away the files are small lights. The more connected, the larger.
+                if glow.on {
+                    let size = 1.6 + (1.0 + map.counts[i] as f32).ln() * 1.1;
+                    let strong = 0.16 + 0.22 * glow.breath(i, 1.1);
+                    glow.orb(&painter, r.center(), size * 2.0, colour(c.island, dark), strong);
+                }
                 continue;
             }
             near.push((i, r));
@@ -356,19 +585,32 @@ impl App {
         let few = map.cards.len() <= 120 && zoom >= FAR;
         let mut drawn = 0;
         for &(a, b) in &map.lines {
-            let (from, to_) = (area(map.cards[a].rect), area(map.cards[b].rect));
+            let (from, to_) = (spots[a], spots[b]);
             // In a large project, lines that lead off the screen are only shown for what is chosen.
             let seen = from.intersects(view) && to_.intersects(view) || few;
             if !seen || !(few || readable) || drawn > 1500 || hot.is_some_and(|h| h == a || h == b) {
                 continue;
             }
             drawn += 1;
+            if glow.on && drawn <= 260 {
+                let colours = (colour(map.cards[a].island, dark), colour(map.cards[b].island, dark));
+                let strong = if hot.is_some() { 0.14 } else { 0.42 };
+                let (from, to) = (from.center(), to_.center());
+                glow.beam(&painter, &Beam { from, to, colours, wide: 1.2, strong, seed: drawn });
+                continue;
+            }
             let ink = mix(p.back, p.muted, if hot.is_some() { 0.2 } else { 0.5 });
             painter.add(curve(from.center(), to_.center(), Stroke::new(1.0, ink)));
         }
         if let Some(h) = hot {
             for &(a, b) in map.lines.iter().filter(|(a, b)| h == *a || h == *b) {
-                let ends = (area(map.cards[a].rect).center(), area(map.cards[b].rect).center());
+                let ends = (spots[a].center(), spots[b].center());
+                if glow.on {
+                    let (from, to) = ends;
+                    let colours = (p.accent, mix(p.accent, Color32::WHITE, if dark { 0.35 } else { 0.0 }));
+                    glow.beam(&painter, &Beam { from, to, colours, wide: 2.4, strong: 1.0, seed: a * 7 + b });
+                    continue;
+                }
                 painter.add(curve(ends.0, ends.1, Stroke::new(2.2, p.accent)));
             }
         }
@@ -383,32 +625,54 @@ impl App {
             let round = (8.0 * zoom).clamp(1.5, 10.0);
             if !readable {
                 let fill = if hot == Some(i) { p.accent } else { mix(p.back, own, 0.55) };
-                painter.rect_filled(r, round, fill);
+                glow.block(&painter, r, round, fill, Stroke::NONE);
                 continue;
             }
             let on = hot == Some(i) || beside.contains(&i);
+            if glow.on {
+                let light = if on { p.accent.gamma_multiply(0.55) } else { own.gamma_multiply(0.22) };
+                let blur = (14.0 * zoom).clamp(6.0, 30.0) as u8;
+                painter.add(egui::Shadow { offset: [0, 0], blur, spread: 0, color: light }.as_shape(r, round));
+            }
             let edge = if on { Stroke::new(2.0, p.accent) } else { Stroke::new(1.0, mix(p.back, own, 0.6)) };
-            painter.rect(r, round, if hot == Some(i) { p.picked } else { p.page }, edge, StrokeKind::Inside);
+            glow.block(&painter, r, round, if hot == Some(i) { p.picked } else { p.page }, edge);
             let ink = if Lang::from_path(c.file.as_ref()).is_some() { p.ink } else { p.muted };
+            if glow.on {
+                // The topic's colour at the side, and a light for each connection.
+                let bar = Rect::from_center_size(
+                    pos2(r.left() + 3.6 * zoom, r.center().y),
+                    vec2(2.4 * zoom, r.height() - 16.0 * zoom),
+                );
+                glow.block(&painter, bar, 1.2 * zoom, mix(p.page, own, 0.85), Stroke::NONE);
+                for k in 0..map.counts[i].min(8) {
+                    let at = r.right_bottom() - vec2((9.0 + 7.0 * k as f32) * zoom, 9.0 * zoom);
+                    glow.orb(&painter, at, 3.6 * zoom, own, 0.45 + 0.5 * glow.breath(i * 3 + k, 1.6));
+                }
+            }
+            if zoom > CLOSEST * 1.2 {
+                continue;
+            }
             let name = self.name_of(&c.file);
             let real = c.file.rsplit('/').next().unwrap_or(&c.file);
             let wide = r.width() - 20.0 * zoom;
             let left = r.left() + 10.0 * zoom;
             if self.plain() {
-                line(ui, &painter, pos2(left, r.top() + 14.5 * zoom), &name, 13.5 * zoom, ink, wide);
-                line(ui, &painter, pos2(left, r.top() + 32.5 * zoom), real, 11.0 * zoom, p.muted, wide);
+                glow.line(&painter, pos2(left, r.top() + 14.5 * zoom), &name, 13.5 * zoom, ink, wide);
+                glow.line(&painter, pos2(left, r.top() + 32.5 * zoom), real, 11.0 * zoom, p.muted, wide);
             } else {
-                line(ui, &painter, pos2(left, r.center().y), &name, 13.5 * zoom, ink, wide);
+                glow.line(&painter, pos2(left, r.center().y), &name, 13.5 * zoom, ink, wide);
             }
         }
 
         for (i, island) in map.islands.iter().enumerate() {
-            let r = area(island.rect);
+            let r = isles[i];
             if !r.expand(40.0).intersects(view) {
                 continue;
             }
             if zoom < FAR {
-                self.far_topic(&painter, island, r, mix(p.ink, colour(i, dark), 0.35), p.muted);
+                let own = colour(i, dark);
+                let inks = [mix(p.ink, own, 0.35), p.muted, mix(p.back, own, 0.10)];
+                self.far_topic(&glow, &painter, island, r, inks);
                 continue;
             }
             let size = quarter((21.0 * zoom).clamp(13.5, 24.0));
@@ -425,8 +689,8 @@ impl App {
                 let back = Rect::from_min_size(at, galley.size()).expand2(vec2(5.0, 1.0));
                 painter.rect_filled(back, 4.0, p.back.gamma_multiply(0.85));
             }
-            painter.galley(at, galley, p.ink);
-            if island.more > 0 && readable {
+            glow.words(&painter, at, galley);
+            if island.more > 0 && readable && zoom <= CLOSEST * 1.2 {
                 let last = map.cards.iter().rev().find(|c| c.island == i).map(|c| c.rect);
                 let spot = last.map(|l| {
                     let right = l.translate(vec2(CARD.x + GAP, 0.0));
@@ -441,6 +705,29 @@ impl App {
             }
         }
 
+        if let Some(d) = &map.dive {
+            // The card becomes the page, or the page becomes the card.
+            let page = d.page();
+            let card = area(d.card);
+            let edge = |a: f32, b: f32| a + (b - a) * page;
+            let r = Rect::from_min_max(
+                pos2(edge(card.left(), view.left()), edge(card.top(), view.top())),
+                pos2(edge(card.right(), view.right()), edge(card.bottom(), view.bottom())),
+            );
+            let round = (8.0 * zoom).clamp(1.5, 14.0) * (1.0 - page);
+            let stroke = Stroke::new(2.0, p.accent.gamma_multiply(1.0 - page));
+            if glow.on {
+                let light = p.accent.gamma_multiply(0.7 * (1.0 - page));
+                painter.add(egui::Shadow { offset: [0, 0], blur: 40, spread: 0, color: light }.as_shape(r, round));
+            }
+            glow.block(&painter, r, round, mix(p.picked, p.back, page), stroke);
+            let size = (13.5 * zoom).clamp(8.0, 26.0);
+            let ink = p.ink.gamma_multiply(1.0 - page);
+            let name = self.name_of(&d.file);
+            glow.line(&painter, pos2(r.left() + size * 0.75, r.center().y), &name, size, ink, r.width() - size * 1.5);
+            return None;
+        }
+
         self.map_buttons(ui, map, view);
         if let Some(n) = next {
             map.picked = n;
@@ -449,6 +736,7 @@ impl App {
             match go {
                 Go::Read(f) => read = Some(f),
                 Go::To(f) => {
+                    self.trail.push(Step::Map(map.spot()));
                     if let Some(c) = map.card_of(&f) {
                         map.goal = Some((c.rect.center(), map.zoom.max(0.9)));
                         map.untouched = false;
@@ -456,6 +744,7 @@ impl App {
                     map.picked = Some(Pick::File(f));
                 }
                 Go::Topic(i) => {
+                    self.trail.push(Step::Map(map.spot()));
                     map.goal = Some(map.beside_card(map.islands[i].rect, view.size()));
                     map.untouched = false;
                     map.picked = Some(Pick::Topic(i));
@@ -465,12 +754,14 @@ impl App {
         }
         if let Some(f) = read {
             map.picked = Some(Pick::File(f.clone()));
-            self.open_file(ui.ctx(), &f);
+            return Some(f);
         }
+        None
     }
 
     /// A topic seen from far away: its name, what it does and how many files it has.
-    fn far_topic(&self, painter: &egui::Painter, island: &Island, r: Rect, ink: Color32, muted: Color32) {
+    fn far_topic(&self, glow: &Glow, painter: &egui::Painter, island: &Island, r: Rect, inks: [Color32; 3]) {
+        let [ink, muted, under] = inks;
         let inside = r.shrink(8.0);
         let centred = |text: &str, font: FontId, ink: Color32, rows: usize| {
             let mut job = egui::text::LayoutJob::simple(text.into(), font, ink, inside.width().max(90.0));
@@ -488,14 +779,24 @@ impl App {
             parts.insert(1, say);
         }
         let mut y = r.center().y - tall(&parts) / 2.0;
+        if glow.on {
+            // The lights of the files stay clear of the words.
+            let wide = parts.iter().map(|g| g.size().x).fold(0.0, f32::max);
+            let spot = Rect::from_center_size(r.center(), vec2(wide, tall(&parts))).intersect(inside);
+            painter.add(egui::Shadow { offset: [0, 0], blur: 14, spread: 5, color: under }.as_shape(spot, 8));
+        }
         for g in parts {
             let high = g.size().y;
-            painter.galley(pos2(r.center().x, y), g, ink);
+            glow.words(painter, pos2(r.center().x, y), g);
             y += high + 3.0;
         }
     }
 
     fn move_map(&self, ui: &Ui, map: &mut Map, sea: &egui::Response, view: Rect) {
+        if map.is_entering() {
+            return map.dive(ui);
+        }
+        let before = (map.centre, map.zoom);
         if sea.dragged() {
             map.centre -= sea.drag_delta() / map.zoom;
             map.goal = None;
@@ -516,8 +817,13 @@ impl App {
                 map.untouched = false;
             }
         }
+        if (map.centre, map.zoom) != before {
+            // The person took over.
+            map.dive = None;
+        }
+        map.dive(ui);
         if let Some((centre, zoom)) = map.goal {
-            let t = 1.0 - (-ui.input(|i| i.stable_dt).min(0.05) * 11.0).exp();
+            let t = 1.0 - (-ui.input(|i| i.stable_dt).min(0.05) * PACE).exp();
             map.centre += (centre - map.centre) * t;
             map.zoom *= (zoom / map.zoom).powf(t);
             if (centre - map.centre).length() * map.zoom < 0.5 && (zoom / map.zoom - 1.0).abs() < 0.002 {
@@ -535,6 +841,9 @@ impl App {
         corner.show(ui.ctx(), |ui| {
             ui.horizontal(|ui| {
                 let mut by = 1.0;
+                ui.menu_button(self.t("ui_graphics"), |ui| {
+                    ui.horizontal(|ui| self.graphics_choice(ui));
+                });
                 if ui.button("−").on_hover_text(self.t("ui_map_out")).clicked() {
                     by = 1.0 / 1.5;
                 }
@@ -547,7 +856,9 @@ impl App {
                 }
                 if ui.button(self.t("ui_map_all")).clicked() {
                     map.goal = Some(map.fit(map.whole(), view.size(), 1.15));
+                    map.untouched = true;
                     map.picked = None;
+                    self.trail.clear();
                 }
             });
         });
@@ -569,8 +880,9 @@ impl App {
                     if note.is_some() {
                         ui.spinner();
                     }
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                    theme::muted(ui, self.t(note.unwrap_or("ui_map_hint")));
+                    let muted = theme::colors(ui).muted;
+                    let text = RichText::new(self.t(note.unwrap_or("ui_map_hint"))).color(muted);
+                    ui.add(egui::Label::new(text).extend());
                 })
             });
             if let Some(why) = &self.guide.no_links {
@@ -669,21 +981,34 @@ enum Go {
 }
 
 /// Letters are drawn once per size, so sizes go in small steps.
-fn quarter(size: f32) -> f32 {
+pub fn quarter(size: f32) -> f32 {
     (size * 2.0).round() / 2.0
-}
-
-fn line(ui: &Ui, painter: &egui::Painter, left: Pos2, text: &str, size: f32, ink: Color32, wide: f32) {
-    let font = FontId::proportional(quarter(size));
-    let mut job = egui::text::LayoutJob::simple_singleline(text.into(), font, ink);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(wide);
-    let galley = ui.fonts_mut(|f| f.layout_job(job));
-    painter.galley(left - vec2(0.0, galley.size().y / 2.0), galley, ink);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dive_goes_from_the_map_to_the_page() {
+        let card = Rect::from_center_size(pos2(900.0, -400.0), CARD);
+        let (from, to) = ((pos2(0.0, 0.0), 0.1), (card.center(), 5.6));
+        let mut d = Dive { file: String::new(), card, from, to, after: from, left: 1.0, inward: true };
+        let close = |a: (Pos2, f32), b: (Pos2, f32)| (a.0 - b.0).length() < 0.1 && (a.1 - b.1).abs() < 0.001;
+        assert!(close(d.now(), from) && d.page() == 0.0);
+        // The card comes nearer to the middle all the time.
+        let mut far = f32::INFINITY;
+        while d.left > REST {
+            let (centre, zoom) = d.now();
+            let now = (card.center() - centre).length() * zoom;
+            assert!(now <= far + 0.01, "{now} after {far}");
+            far = now;
+            d.left *= 0.8;
+        }
+        assert!(d.page() > 0.99);
+        d.left = 0.0;
+        assert!(close(d.now(), to));
+    }
 
     #[test]
     fn islands_never_cover_each_other() {

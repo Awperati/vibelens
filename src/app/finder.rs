@@ -1,10 +1,11 @@
 //! Opening a project: a folder on this computer, or one found on GitHub.
 
 use super::start::{field, row, step};
-use super::{App, News, Screen, Stop, theme};
+use super::{App, News, Stop, theme};
 use crate::github::{self, Repo};
 use crate::online;
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::text::LayoutJob;
+use eframe::egui::{self, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -34,24 +35,22 @@ pub struct Finder {
 impl App {
     /// The first screen after choosing an AI, and the way to another project later.
     pub(super) fn welcome(&mut self, ui: &mut Ui) {
-        if self.project.is_some() && theme::quiet(ui, format!("‹ {}", self.t("ui_back"))).clicked() {
-            self.screen = Screen::Main;
-            return;
-        }
-        ui.add_space(if self.project.is_some() { 20.0 } else { 50.0 });
-        theme::title(ui, self.t("ui_tagline"), 30.0);
-        ui.add_space(6.0);
-        theme::muted(ui, self.t("ui_welcome"));
-        ui.add_space(16.0);
+        ui.add_space(8.0);
+        theme::title(ui, self.t("ui_tagline"), 44.0);
+        ui.add_space(8.0);
+        ui.add(egui::Label::new(RichText::new(self.t("ui_welcome")).size(17.0)).wrap());
+        ui.add_space(24.0);
+        let wide = (ui.available_width() - 14.0) / 2.0;
         ui.horizontal(|ui| {
-            if theme::primary(ui, self.t("ui_open_folder")).clicked() {
+            ui.spacing_mut().item_spacing.x = 14.0;
+            if tile(ui, wide, Picture::Folder, &self.t("ui_open_folder"), &self.t("ui_folder_about")) {
                 self.pick_folder(ui.ctx());
             }
-            if ui.button(self.t("ui_try_example")).clicked() {
+            if tile(ui, wide, Picture::Play, &self.t("ui_try_example"), &self.t("ui_example_about")) {
                 self.open_example(ui.ctx());
             }
         });
-        ui.add_space(22.0);
+        ui.add_space(24.0);
         self.find_on_github(ui);
     }
 
@@ -69,7 +68,11 @@ impl App {
             return;
         }
         let hint = self.t("ui_repo_hint");
-        let r = theme::named(ui.add(field(&mut self.finder.words, &hint)), &hint);
+        let room = egui::Margin { left: 44, right: 14, top: 12, bottom: 12 };
+        let text = FontId::proportional(17.0);
+        let r = ui.add(field(&mut self.finder.words, &hint).font(text).margin(room));
+        let r = theme::named(r, &hint);
+        magnifier(ui, r.rect.left_center() + vec2(22.0, -1.0));
         if r.changed() {
             self.finder.typed_at = Some(Instant::now());
         }
@@ -241,4 +244,58 @@ impl App {
             _ => {}
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Picture {
+    Folder,
+    Play,
+}
+
+/// A large button with a picture, a name and a line about it.
+fn tile(ui: &mut Ui, wide: f32, picture: Picture, name: &str, about: &str) -> bool {
+    let p = theme::colors(ui);
+    let (r, response) = ui.allocate_exact_size(vec2(wide, 92.0), Sense::click());
+    let hot = response.hovered() || response.has_focus();
+    let near = ui.ctx().animate_bool(response.id, hot);
+    let edge = p.line.lerp_to_gamma(p.accent, near);
+    let light = egui::Shadow { offset: [0, 0], blur: 22, spread: 0, color: p.accent.gamma_multiply(0.45 * near) };
+    ui.painter().add(light.as_shape(r, 14));
+    let fill = p.page.lerp_to_gamma(p.picked, near).gamma_multiply(0.94);
+    ui.painter().rect(r, 14, fill, Stroke::new(1.0, edge), StrokeKind::Inside);
+    let spot = Rect::from_center_size(r.left_center() + vec2(46.0, 0.0), Vec2::splat(52.0));
+    ui.painter().rect_filled(spot, 12, p.accent.gamma_multiply(0.16));
+    let (c, ink) = (spot.center(), Stroke::new(2.0, p.accent));
+    match picture {
+        Picture::Folder => {
+            let shape = [(-12.0, -9.0), (-3.0, -9.0), (0.0, -5.5), (12.0, -5.5), (12.0, 9.5), (-12.0, 9.5)];
+            let points = shape.map(|(x, y)| c + vec2(x, y)).to_vec();
+            ui.painter().add(Shape::closed_line(points, ink));
+            ui.painter().line_segment([c + vec2(-12.0, -1.0), c + vec2(12.0, -1.0)], ink);
+        }
+        Picture::Play => {
+            let points = [(-7.0, -10.0), (11.0, 0.0), (-7.0, 10.0)].map(|(x, y)| c + vec2(x, y)).to_vec();
+            ui.painter().add(Shape::closed_line(points, ink));
+        }
+    }
+    let room = r.right() - spot.right() - 28.0;
+    let write = |text: &str, font: FontId, ink| {
+        let mut job = LayoutJob::simple(text.into(), font, ink, room);
+        job.wrap.max_rows = 2;
+        ui.painter().layout_job(job)
+    };
+    let name_ = write(name, theme::strong(16.5), p.ink);
+    let about = write(about, FontId::proportional(13.5), p.muted);
+    let top = r.center().y - (name_.size().y + about.size().y + 2.0) / 2.0;
+    let below = top + name_.size().y + 2.0;
+    ui.painter().galley(pos2(spot.right() + 16.0, top), name_, p.ink);
+    ui.painter().galley(pos2(spot.right() + 16.0, below), about, p.muted);
+    theme::button_like(&response, name);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+fn magnifier(ui: &Ui, c: Pos2) {
+    let ink = Stroke::new(2.0, theme::colors(ui).muted);
+    ui.painter().circle_stroke(c, 6.0, ink);
+    ui.painter().line_segment([c + Vec2::splat(4.4), c + Vec2::splat(9.0)], ink);
 }

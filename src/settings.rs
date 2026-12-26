@@ -58,6 +58,9 @@ pub struct Prefs {
     /// Show files as they are on disk instead of by topic with plain names.
     #[serde(default)]
     pub real_names: bool,
+    /// A map with light and movement instead of a calm one.
+    #[serde(default)]
+    pub quality: bool,
 }
 
 impl Default for Prefs {
@@ -65,7 +68,16 @@ impl Default for Prefs {
         let system = sys_locale::get_locale().unwrap_or_default().to_lowercase();
         let code = system.split(['-', '_']).next().unwrap_or("en").to_string();
         let language = if crate::words::built_in().contains_key(&code) { code } else { "en".into() };
-        Self { language, ai: None, asked: false, dark: None, folder: None, github: String::new(), real_names: false }
+        Self {
+            language,
+            ai: None,
+            asked: false,
+            dark: None,
+            folder: None,
+            github: String::new(),
+            real_names: false,
+            quality: false,
+        }
     }
 }
 

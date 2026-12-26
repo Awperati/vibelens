@@ -57,6 +57,10 @@ The first screen has a search box for GitHub. Type part of a name and pick a pro
 
 A project opens as a map. Your AI sorts the files into topics such as "What you see" or "Signing in", and lines show which topics use each other. Drag to move, scroll to zoom. Press a topic to see its files, and a file to see what it uses and what uses it.
 
+The arrow at the top left goes one step back: from a file to the map, from a topic to the whole map, and from there to your other projects. Alt and the left arrow key do the same, and so does the back button on a mouse.
+
+The first page and the map let you choose the graphics. "Performance" is calm and draws only what you need. "Quality" adds glowing lines, more detail and gentle movement, and uses more of your graphics card. The light on a line runs from the file that uses something to the file it uses.
+
 The list on the left has the same topics. Files get plain names, with the real name underneath. Untick "Plain names" to see folders and files as they really are.
 
 - Topics and names are guesses from the file names, not from the code inside.

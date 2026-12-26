@@ -1,12 +1,13 @@
 //! The first question, which AI and how to connect it, and the page for signing in.
 
-use super::{App, News, Screen, Stop, theme};
+use super::{App, News, Screen, Stop, back, ribbon, theme};
 use crate::account::{self, BrowserSignIn, GITHUB_CLIENT_ID, GitHubCode};
 use crate::ai::{self, Ai, Kind, Way};
 use crate::settings::{Account, AccountKind};
 use crate::setup;
 use eframe::egui::{self, Align, Layout, RichText, Sense, Stroke, Ui, UiBuilder};
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 const SMALL_MODEL: &str = "llama3.2";
 
@@ -54,20 +55,40 @@ pub struct SetUp {
 impl App {
     pub(super) fn start_screen(&mut self, ui: &mut Ui) {
         let frame = egui::Frame::new().fill(theme::colors(ui).back).inner_margin(16);
+        let home = self.screen == Screen::Welcome;
+        let rich = self.settings.prefs().quality;
         egui::CentralPanel::default_margins().frame(frame).show(ui, |ui| {
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            // Pages with much to read keep it in the background.
+            ribbon::paint(ui, ui.max_rect().expand(16.0), if home { 0.85 } else { 0.3 }, rich);
+            ui.ctx().request_repaint_after(Duration::from_millis(if rich { 16 } else { 33 }));
+            let strip = egui::vec2(ui.available_width(), 32.0);
+            ui.allocate_ui_with_layout(strip, Layout::right_to_left(Align::Center), |ui| {
                 self.language_menu(ui);
-                if self.screen == Screen::Welcome {
+                if home {
                     self.account_menu(ui);
                 }
+                if matches!(self.screen, Screen::Welcome | Screen::ChooseAi) {
+                    ui.add_space(10.0);
+                    self.graphics_choice(ui);
+                    ui.label(self.t("ui_graphics"));
+                }
             });
+            let high = ui.available_height();
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                let side = ((ui.available_width() - 600.0) / 2.0).max(0.0);
+                let wide = if home { 680.0 } else { 600.0 };
+                let side = ((ui.available_width() - wide) / 2.0).max(0.0);
                 ui.horizontal_top(|ui| {
                     ui.add_space(side);
                     ui.vertical(|ui| {
-                        ui.set_width(ui.available_width().min(600.0));
-                        ui.add_space(12.0);
+                        ui.set_width(ui.available_width().min(wide));
+                        ui.add_space(if home { ((high - 520.0) * 0.4).clamp(12.0, 160.0) } else { 12.0 });
+                        if self.can_go_back() {
+                            let pressed = back::arrow(ui, &self.t("ui_back")).clicked();
+                            ui.add_space(10.0);
+                            if pressed {
+                                return self.back(ui.ctx());
+                            }
+                        }
                         match self.screen {
                             Screen::ChooseAi => self.choose_ai(ui),
                             Screen::SetUp => self.set_up_ai(ui),
@@ -81,6 +102,20 @@ impl App {
         });
     }
 
+    /// How the map looks: calm, or with light and movement.
+    pub(super) fn graphics_choice(&mut self, ui: &mut Ui) {
+        let now = self.settings.prefs().quality;
+        for (rich, name, about) in
+            [(true, "ui_quality", "ui_quality_about"), (false, "ui_performance", "ui_performance_about")]
+        {
+            // Without this, a choice that is not taken would be text on the ribbon.
+            let look = egui::Button::selectable(now == rich, self.t(name)).frame_when_inactive(true);
+            if ui.add(look).on_hover_text(self.t(about)).clicked() && now != rich {
+                self.change_settings(|s| s.prefs_mut().quality = rich);
+            }
+        }
+    }
+
     fn after_start(&self) -> Screen {
         if self.project.is_some() { Screen::Main } else { Screen::Welcome }
     }
@@ -92,7 +127,7 @@ impl App {
         self.plan();
     }
 
-    fn stop_waiting(&mut self) {
+    pub(super) fn stop_waiting(&mut self) {
         self.set_up.stop.store(true, Ordering::Relaxed);
         self.set_up.stop = Stop::default();
         self.set_up.waiting = false;
@@ -102,10 +137,6 @@ impl App {
     // ------------------------------------------------------------ which AI
 
     fn choose_ai(&mut self, ui: &mut Ui) {
-        let asked = self.settings.prefs().asked;
-        if asked && theme::quiet(ui, format!("‹ {}", self.t("ui_back"))).clicked() {
-            return self.go_on();
-        }
         theme::title(ui, self.t("ui_first_title"), 26.0);
         theme::muted(ui, self.t("ui_choose_ai_body"));
         ui.add_space(10.0);
@@ -194,11 +225,6 @@ impl App {
     // ------------------------------------------------------------ connecting it
 
     fn set_up_ai(&mut self, ui: &mut Ui) {
-        if theme::quiet(ui, format!("‹ {}", self.t("ui_back"))).clicked() {
-            self.stop_waiting();
-            self.screen = Screen::ChooseAi;
-            return;
-        }
         let Some(mut ai) = self.set_up.ai.clone() else {
             self.screen = Screen::ChooseAi;
             return;
@@ -634,6 +660,13 @@ impl App {
 
     // ------------------------------------------------------------ accounts
 
+    /// Takes back what was begun on the account page. `false` if there was nothing.
+    pub(super) fn close_account_step(&mut self) -> bool {
+        let begun = self.set_up.waiting || self.set_up.github.is_some();
+        self.stop_waiting();
+        begun | self.set_up.local_name.take().is_some()
+    }
+
     fn choose_account(&mut self, ui: &mut Ui) {
         theme::title(ui, self.t("ui_sign_in_title"), 26.0);
         theme::muted(ui, self.t("ui_sign_in_body"));
@@ -723,7 +756,8 @@ impl App {
     pub(super) fn account_menu(&mut self, ui: &mut Ui) {
         let Some(who) = self.settings.account.clone() else {
             if ui.button(self.t("ui_sign_in")).clicked() {
-                self.screen = Screen::Account;
+                self.set_up.local_name = None;
+                self.before_account = std::mem::replace(&mut self.screen, Screen::Account);
             }
             self.theme_button(ui);
             return;

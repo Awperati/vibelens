@@ -1,11 +1,14 @@
 //! The window.
 
+mod back;
 mod files;
 mod finder;
 mod flags;
+mod glow;
 mod link;
 mod map;
 mod reading;
+mod ribbon;
 mod start;
 mod theme;
 
@@ -171,6 +174,10 @@ pub struct App {
     files: Vec<String>,
     guide: files::Guide,
     map: map::Map,
+    /// The way back, the last step at the end.
+    trail: Vec<back::Step>,
+    /// Where "Sign in" was pressed.
+    before_account: Screen,
     /// A file on its way from GitHub.
     fetching: Option<String>,
     moving: Option<files::Moving>,
@@ -202,7 +209,11 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context, folder: Option<PathBuf>) -> Self {
+    pub fn new(cc: &eframe::CreationContext, folder: Option<PathBuf>) -> Self {
+        let ctx = &cc.egui_ctx;
+        if let Some(state) = &cc.wgpu_render_state {
+            ribbon::install(state);
+        }
         theme::install(ctx);
         let (send, news) = channel();
         let (settings, problem) = match settings::load() {
@@ -220,6 +231,8 @@ impl App {
             files: vec![],
             guide: files::Guide::default(),
             map: map::Map::default(),
+            trail: vec![],
+            before_account: Screen::Welcome,
             fetching: None,
             moving: None,
             docs: vec![],
@@ -327,6 +340,7 @@ impl App {
                 self.docs.clear();
                 self.at = None;
                 self.fetching = None;
+                self.trail.clear();
                 self.typing.clear();
                 self.work = Work::default();
                 self.new_guide();
@@ -374,7 +388,8 @@ impl App {
         }
     }
 
-    pub fn open_file(&mut self, ctx: &egui::Context, file: &str) {
+    /// Opens a file without adding to the way back.
+    fn show_file(&mut self, ctx: &egui::Context, file: &str) {
         self.fetching = None;
         self.show_topic_of(file);
         if let Some(i) = self.docs.iter().position(|d| d.file == file) {
@@ -654,7 +669,9 @@ impl App {
             .size_range(160.0..=420.0)
             .frame(side(ui))
             .show(ui, |ui| self.file_list(ui));
-        let has_flags = self.doc().is_some_and(|d| self.flags.iter().any(|f| f.file == d.file));
+        // On the way into a file the map is still there, until the file has taken its place.
+        let entering = self.map.is_entering();
+        let has_flags = !entering && self.doc().is_some_and(|d| self.flags.iter().any(|f| f.file == d.file));
         if has_flags {
             egui::Panel::right("flags")
                 .default_size(330.0)
@@ -664,6 +681,12 @@ impl App {
         }
         let page = egui::Frame::new().fill(theme::colors(ui).back);
         egui::CentralPanel::default_margins().frame(page).show(ui, |ui| {
+            if entering {
+                return self.map_view(ui);
+            }
+            if let Some(shown) = self.map.shown(ui) {
+                ui.set_opacity(shown);
+            }
             if self.fetching.is_some() || (self.at.is_none() && self.files.is_empty()) {
                 ui.add_space(ui.available_height() * 0.35);
                 ui.vertical_centered(|ui| match &self.fetching {
@@ -692,6 +715,9 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
+            if back::arrow(ui, &self.t("ui_back")).clicked() {
+                self.back(ui.ctx());
+            }
             let name = self.project.as_ref().map(Project::name).unwrap_or_default();
             if ui
                 .button(RichText::new(name).font(theme::strong(14.0)))
@@ -702,8 +728,7 @@ impl App {
             }
             let on_map = self.at.is_none() && self.fetching.is_none();
             if ui.selectable_label(on_map, self.t("ui_map")).clicked() {
-                self.at = None;
-                self.fetching = None;
+                self.leave_file();
             }
             ui.add_space(12.0);
             if self.doc().is_some_and(|d| d.lang.is_some()) {
@@ -940,6 +965,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.leaving = true;
         }
+        self.back_keys(&ctx);
         match self.screen.clone() {
             Screen::Main => self.main_screen(ui),
             _ => self.start_screen(ui),
@@ -963,7 +989,7 @@ pub fn run(folder: Option<PathBuf>) -> Result<(), String> {
             .with_min_inner_size([760.0, 520.0]),
         ..Default::default()
     };
-    eframe::run_native("vibelens", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx, folder)))))
+    eframe::run_native("vibelens", options, Box::new(|cc| Ok(Box::new(App::new(cc, folder)))))
         .map_err(|e| e.to_string())
 }
 
