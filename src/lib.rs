@@ -17,5 +17,6 @@ pub mod settings;
 pub mod setup;
 pub mod store;
 pub mod translate;
+pub mod update;
 pub mod words;
 pub mod work;

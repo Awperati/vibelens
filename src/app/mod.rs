@@ -7,6 +7,7 @@ mod flags;
 mod glow;
 mod link;
 mod map;
+mod news;
 mod reading;
 mod ribbon;
 mod start;
@@ -72,6 +73,7 @@ enum News {
     Nothing,
     Folder(Option<PathBuf>),
     Changed(u32, Result<(), String>),
+    Version(news::Version),
 }
 
 /// An open file.
@@ -199,6 +201,7 @@ pub struct App {
     phones: Vec<Phone>,
     phone_open: bool,
     language_open: Option<String>,
+    updates: news::Updates,
     leaving: bool,
     may_leave: bool,
     checked_disk: Instant,
@@ -255,6 +258,7 @@ impl App {
             phones: Host::phones(),
             phone_open: false,
             language_open: None,
+            updates: news::Updates::default(),
             leaving: false,
             may_leave: false,
             checked_disk: Instant::now(),
@@ -534,6 +538,7 @@ impl App {
                     }
                 }
                 News::Files(f) => self.files_are(f),
+                News::Version(v) => self.updates.version = Some(v),
                 News::Folder(f) => {
                     self.picking_folder = false;
                     if let Some(f) = f {
@@ -756,6 +761,7 @@ impl App {
                 if ui.button(self.t("ui_phone")).clicked() {
                     self.phone_open = true;
                 }
+                self.update_button(ui);
             });
         });
     }
@@ -916,6 +922,7 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if stay || save || modal.should_close() {
                 self.leaving = false;
+                self.updates.start_again = false;
             }
         }
         if let Some(why) = self.problem.clone() {
@@ -972,10 +979,17 @@ impl eframe::App for App {
         }
         self.windows(&ctx);
         self.learn(&ctx);
+        self.look_for_update(&ctx);
     }
 
     fn on_exit(&mut self) {
         self.set_up.stop.store(true, Ordering::Relaxed);
+        if self.updates.start_again
+            && let Some(place) = crate::update::place()
+            && let Err(e) = crate::update::start(&place)
+        {
+            eprintln!("{e}");
+        }
     }
 }
 
@@ -989,8 +1003,16 @@ pub fn run(folder: Option<PathBuf>) -> Result<(), String> {
             .with_min_inner_size([760.0, 520.0]),
         ..Default::default()
     };
-    eframe::run_native("vibelens", options, Box::new(|cc| Ok(Box::new(App::new(cc, folder)))))
-        .map_err(|e| e.to_string())
+    eframe::run_native(
+        "vibelens",
+        options,
+        Box::new(|cc| {
+            let mut app = App::new(cc, folder);
+            app.keep_updated();
+            Ok(Box::new(app))
+        }),
+    )
+    .map_err(|e| e.to_string())
 }
 
 type Stop = Arc<AtomicBool>;

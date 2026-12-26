@@ -246,6 +246,10 @@ fn from_first_launch_to_an_accepted_change() {
     click(&mut h, "game");
     see(&mut h, "Search GitHub");
     picture(&mut h, "9-other-project");
+    click(&mut h, "Update by itself");
+    assert!(vibelens::settings::load().unwrap().no_updates);
+    click(&mut h, "Update by itself");
+    assert!(!vibelens::settings::load().unwrap().no_updates);
     click(&mut h, "Performance");
     assert!(!vibelens::settings::load().unwrap().prefs().quality);
     picture(&mut h, "9-other-calm");

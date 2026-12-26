@@ -3,7 +3,7 @@ members = ["phone"]
 
 [package]
 name = "vibelens"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Reads your code back to you in plain words, in your own language, with flags your AI can act on."

@@ -104,11 +104,15 @@ pub struct Settings {
     pub accounts: Vec<Account>,
     #[serde(default)]
     pub prefs: BTreeMap<String, Prefs>,
+    /// Do not look for new versions. This belongs to the computer, not to a person.
+    #[serde(default)]
+    pub no_updates: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { account: None, accounts: vec![], prefs: BTreeMap::from([(GUEST.to_string(), Prefs::default())]) }
+        let prefs = BTreeMap::from([(GUEST.to_string(), Prefs::default())]);
+        Self { account: None, accounts: vec![], prefs, no_updates: false }
     }
 }
 

@@ -25,6 +25,8 @@ The first screen asks which AI should explain your code. Then open your project'
 
 On a Mac you can [build it yourself](#building).
 
+On Windows and Linux, VibeLens updates itself. It looks for a new [release](https://github.com/Awperati/vibelens/releases) when it starts and every six hours, checks the download, and uses it from the next start. Untick "Update by itself" on the first page to stop that. Version 0.1.0 cannot do this yet, so get the next one by hand. On Android you install new versions yourself.
+
 ## Choosing an AI
 
 | AI | How it connects |
@@ -123,6 +125,7 @@ You do not need one. A local account is only a name that keeps your choices apar
 
 ## Good to know
 
+- Looking for updates asks GitHub for the newest release. Nothing about you or your projects is sent.
 - With "Plain names" ticked, the file names of a project are sent to the AI you chose when you open it.
 - The code of each file you open is sent to the AI you chose. With a local AI it stays on your computer.
 - Translations can be wrong. If a sentence matters, press "Show the code" and ask someone, or ask your AI with a flag.

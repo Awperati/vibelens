@@ -52,6 +52,8 @@ impl App {
         });
         ui.add_space(24.0);
         self.find_on_github(ui);
+        ui.add_space(20.0);
+        self.version_line(ui);
     }
 
     fn find_on_github(&mut self, ui: &mut Ui) {

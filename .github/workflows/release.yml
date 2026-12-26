@@ -11,6 +11,8 @@ permissions:
 
 env:
   VIBELENS_GITHUB_CLIENT_ID: ${{ vars.VIBELENS_GITHUB_CLIENT_ID }}
+  # These are the copies that may replace themselves with the next release.
+  VIBELENS_OFFICIAL: 1
 
 jobs:
   linux:
