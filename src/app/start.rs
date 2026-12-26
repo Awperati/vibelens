@@ -1,4 +1,4 @@
-//! The first questions: which AI, how to connect it, and whether to use an account.
+//! The first question, which AI and how to connect it, and the page for signing in.
 
 use super::{App, News, Screen, Stop, theme};
 use crate::account::{self, BrowserSignIn, GITHUB_CLIENT_ID, GitHubCode};
@@ -10,6 +10,29 @@ use std::sync::atomic::Ordering;
 
 const SMALL_MODEL: &str = "llama3.2";
 
+/// The models to choose from, and the AI that was asked for them.
+#[derive(Default)]
+enum Models {
+    #[default]
+    Unknown,
+    Loading(Ai),
+    Here(Ai, Vec<String>),
+    Failed(Ai, String),
+}
+
+impl Models {
+    fn of(&self) -> Option<&Ai> {
+        match self {
+            Models::Unknown => None,
+            Models::Loading(ai) | Models::Here(ai, _) | Models::Failed(ai, _) => Some(ai),
+        }
+    }
+}
+
+fn same_place(a: &Ai, b: &Ai) -> bool {
+    (a.kind, a.way, &a.address, &a.key) == (b.kind, b.way, &b.address, &b.key)
+}
+
 #[derive(Default)]
 pub struct SetUp {
     ai: Option<Ai>,
@@ -17,14 +40,14 @@ pub struct SetUp {
     error: Option<String>,
     /// `None` until this computer has been searched.
     servers: Option<Vec<(&'static str, String, Vec<String>)>>,
-    models: Vec<String>,
+    models: Models,
+    /// What is typed to narrow the list down. `None` while no list is on screen.
+    find_model: Option<String>,
     pulling: bool,
     waiting: bool,
     github: Option<GitHubCode>,
     local_name: Option<String>,
     show_rest: bool,
-    /// Nobody chose an AI here before, so the question about an account comes next.
-    first: bool,
     pub stop: Stop,
 }
 
@@ -62,7 +85,8 @@ impl App {
         if self.project.is_some() { Screen::Main } else { Screen::Welcome }
     }
 
-    fn go_on(&mut self) {
+    /// Into the app. An account is never asked for: "Sign in" is there for whoever wants one.
+    pub(super) fn go_on(&mut self) {
         self.stop_waiting();
         self.screen = self.after_start();
         self.plan();
@@ -105,8 +129,7 @@ impl App {
                     s.prefs_mut().ai = None;
                     s.prefs_mut().asked = true;
                 });
-                self.screen = if asked { self.after_start() } else { Screen::Account };
-                self.plan();
+                self.go_on();
             }
             if theme::quiet(ui, self.t("ui_something_else")).clicked() {
                 self.set_up.show_rest = !self.set_up.show_rest;
@@ -161,8 +184,7 @@ impl App {
     fn begin(&mut self, ctx: &egui::Context, kind: Kind) {
         let ai = self.ai().filter(|a| a.kind == kind).unwrap_or_else(|| Ai::easiest(kind));
         self.stop_waiting();
-        let first = !self.settings.prefs().asked;
-        self.set_up = SetUp { ai: Some(ai), first, show_rest: self.set_up.show_rest, ..SetUp::default() };
+        self.set_up = SetUp { ai: Some(ai), show_rest: self.set_up.show_rest, ..SetUp::default() };
         self.screen = Screen::SetUp;
         if kind == Kind::Local {
             self.background(ctx, || News::Servers(ai::local_servers()));
@@ -257,7 +279,7 @@ impl App {
             if there && theme::quiet(ui, other).clicked() {
                 let way = if ai.way == Way::Program { Way::Key } else { Way::Program };
                 self.set_up.ai = Some(Ai::new(ai.kind, way));
-                self.set_up.models.clear();
+                self.set_up.models = Models::Unknown;
                 self.set_up.error = None;
             }
         }
@@ -266,36 +288,127 @@ impl App {
         }
     }
 
+    fn load_models(&mut self, ctx: &egui::Context, ai: &Ai) {
+        let ai = ai.clone();
+        self.set_up.models = Models::Loading(ai.clone());
+        self.background(ctx, move || {
+            let list = ai.models();
+            News::Models(ai, list)
+        });
+    }
+
     fn model_field(&mut self, ui: &mut Ui, ai: &mut Ai) {
+        // A list belongs to one key and one address.
+        if self.set_up.models.of().is_some_and(|of| !same_place(of, ai)) {
+            self.set_up.models = Models::Unknown;
+        }
+        let unknown = matches!(self.set_up.models, Models::Unknown);
+        // A program can take seconds to answer, and asking it needs no key.
+        if unknown && ai.way == Way::Program {
+            self.load_models(ui.ctx(), ai);
+        }
+        let usual = ai.kind.model(ai.way);
+        let auto = match usual {
+            "" => self.t("ui_model_auto"),
+            m => format!("{}: {m}", self.t("ui_model_auto")),
+        };
+        // Another service has no usual model, so there one must be picked.
+        let must_pick = ai.kind == Kind::Other;
+        let shown = match ai.model.as_str() {
+            "" if must_pick => self.t("ui_choose_model"),
+            m if m == usual || m.is_empty() => auto.clone(),
+            m => m.to_string(),
+        };
         let name = self.t("ui_ai_model");
         ui.label(&name);
-        let hint = self.t("ui_model_auto");
-        ui.horizontal(|ui| {
-            theme::named(ui.add(egui::TextEdit::singleline(&mut ai.model).hint_text(hint).desired_width(380.0)), &name);
-            if self.set_up.models.is_empty() {
-                if ai.way == Way::Key && ai.is_ready() && ui.button(self.t("ui_choose_model")).clicked() {
-                    let asked = ai.clone();
-                    self.background(ui.ctx(), move || match asked.models() {
-                        Ok(m) => News::Models(m),
-                        Err(e) => News::Checked(asked, Err(e)),
-                    });
-                }
-                return;
-            }
-            let typed = ai.model.to_lowercase();
-            let menu = egui::ComboBox::from_id_salt("models")
-                .selected_text(self.t("ui_choose_model"))
-                .height(320.0)
-                .show_ui(ui, |ui| {
-                    let exact = self.set_up.models.contains(&ai.model);
-                    for m in self.set_up.models.iter().filter(|m| exact || m.to_lowercase().contains(&typed)) {
-                        if ui.selectable_label(*m == ai.model, m).clicked() {
-                            ai.model = m.clone();
-                        }
+        ui.add_enabled_ui(!ai.address.trim().is_empty() || ai.way == Way::Program, |ui| {
+            let button = drop_down(ui, &name, &shown);
+            let menu = egui::Popup::menu(&button)
+                .width(button.rect.width())
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                    ui.spacing_mut().button_padding = egui::vec2(12.0, 6.0);
+                    if unknown && ai.way == Way::Key {
+                        self.load_models(ui.ctx(), ai);
                     }
+                    self.model_list(ui, ai, (!must_pick).then_some((usual, auto.as_str())));
                 });
-            theme::named(menu.response, &self.t("ui_choose_model"));
+            if menu.is_none() {
+                self.set_up.find_model = None;
+            }
         });
+    }
+
+    /// What drops down: the usual model first, then everything this AI offers.
+    fn model_list(&mut self, ui: &mut Ui, ai: &mut Ai, usual: Option<(&str, &str)>) {
+        const LONG: usize = 12;
+        let just_opened = self.set_up.find_model.is_none();
+        let mut find = self.set_up.find_model.take().unwrap_or_default();
+        if matches!(&self.set_up.models, Models::Here(_, all) if all.len() > LONG) {
+            let hint = self.t("ui_find_model");
+            let r = theme::named(ui.add(field(&mut find, &hint)), &hint);
+            if just_opened {
+                r.request_focus();
+            }
+        }
+        let typed = find.to_lowercase();
+        let fits = |m: &str| typed.split_whitespace().all(|w| m.to_lowercase().contains(w));
+        let mut picked = None;
+        let mut any = false;
+        // Without a least height, the menu would stay as small as it was while loading.
+        egui::ScrollArea::vertical().max_height(320.0).min_scrolled_height(320.0).show(ui, |ui| {
+            if let Some((model, label)) = usual.filter(|(_, label)| fits(label)) {
+                any = true;
+                if ui.selectable_label(ai.model == model || ai.model.is_empty(), label).clicked() {
+                    picked = Some(model.to_string());
+                }
+            }
+            if let Models::Here(_, all) = &self.set_up.models {
+                for m in all.iter().filter(|m| usual.is_none_or(|(u, _)| u != *m) && fits(m)) {
+                    any = true;
+                    let chosen = *m == ai.model;
+                    let r = ui.selectable_label(chosen, m);
+                    if chosen && just_opened {
+                        r.scroll_to_me(Some(Align::Center));
+                    }
+                    if r.clicked() {
+                        picked = Some(m.clone());
+                    }
+                }
+                if !any {
+                    theme::muted(ui, self.t("ui_no_match"));
+                }
+            }
+        });
+        let mut again = false;
+        match &self.set_up.models {
+            Models::Unknown | Models::Loading(_) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(self.t("ui_loading_models"));
+                });
+            }
+            Models::Failed(_, why) => {
+                theme::muted(ui, self.fill("ui_problem", &[("why", why)]));
+                again = ui.button(self.t("ui_try_again")).clicked();
+                // Without a list, a service that needs a model could not be used at all.
+                if usual.is_none() {
+                    input(ui, &self.t("ui_type_model"), field(&mut ai.model, ""));
+                }
+            }
+            Models::Here(..) => {}
+        }
+        if again {
+            self.load_models(ui.ctx(), ai);
+        }
+        if let Some(m) = picked {
+            ai.model = m;
+            ui.close();
+        }
+        // The list may arrive after the menu opened, and only then is there something to search.
+        self.set_up.find_model = matches!(self.set_up.models, Models::Here(..)).then_some(find);
     }
 
     fn key_steps(&mut self, ui: &mut Ui, ai: &mut Ai) {
@@ -435,11 +548,6 @@ impl App {
         });
     }
 
-    /// The setup is finished, here or by a helper in a terminal.
-    pub(super) fn ai_chosen(&mut self) {
-        if self.set_up.first && self.settings.account.is_none() { self.screen = Screen::Account } else { self.go_on() }
-    }
-
     fn keep_ai(&mut self, ai: Ai) {
         self.change_settings(|s| {
             let p = s.prefs_mut();
@@ -456,7 +564,7 @@ impl App {
                     // The person may have gone back in the meantime.
                     Ok(()) if self.screen == Screen::SetUp => {
                         self.keep_ai(ai);
-                        self.ai_chosen();
+                        self.go_on();
                     }
                     Ok(()) => {}
                     Err(e) => self.set_up.error = Some(e),
@@ -471,7 +579,16 @@ impl App {
                 }
                 self.set_up.servers = Some(s);
             }
-            News::Models(m) => self.set_up.models = m,
+            News::Models(asked, list) => {
+                // The key or the address may have changed while the list was on its way.
+                if self.set_up.ai.as_ref().is_some_and(|ai| same_place(ai, &asked)) {
+                    self.set_up.models = match list {
+                        Ok(all) if all.is_empty() => Models::Failed(asked, self.t("ui_no_models")),
+                        Ok(all) => Models::Here(asked, all),
+                        Err(why) => Models::Failed(asked, why),
+                    };
+                }
+            }
             News::Pulled(result) => {
                 self.set_up.pulling = false;
                 match result {
@@ -509,7 +626,7 @@ impl App {
                     self.keep_ai(ai);
                 }
                 self.language_changed();
-                if connecting { self.ai_chosen() } else { self.go_on() }
+                self.go_on();
             }
             _ => {}
         }
@@ -639,22 +756,6 @@ impl App {
             self.apply_theme(ui.ctx());
         }
     }
-
-    fn welcome(&mut self, ui: &mut Ui) {
-        ui.add_space(70.0);
-        theme::title(ui, self.t("ui_tagline"), 30.0);
-        ui.add_space(6.0);
-        theme::muted(ui, self.t("ui_welcome"));
-        ui.add_space(16.0);
-        ui.horizontal(|ui| {
-            if theme::primary(ui, self.t("ui_open_folder")).clicked() {
-                self.pick_folder(ui.ctx());
-            }
-            if ui.button(self.t("ui_try_example")).clicked() {
-                self.open_example();
-            }
-        });
-    }
 }
 
 fn kind_name(kind: AccountKind, app: &App) -> &'static str {
@@ -665,7 +766,7 @@ fn kind_name(kind: AccountKind, app: &App) -> &'static str {
     }
 }
 
-fn field<'t>(text: &'t mut String, hint: &str) -> egui::TextEdit<'t> {
+pub(super) fn field<'t>(text: &'t mut String, hint: &str) -> egui::TextEdit<'t> {
     egui::TextEdit::singleline(text).hint_text(hint.to_string()).desired_width(f32::INFINITY)
 }
 
@@ -674,7 +775,24 @@ fn input(ui: &mut Ui, name: &str, field: egui::TextEdit) -> egui::Response {
     theme::named(ui.add(field), name)
 }
 
-fn step(ui: &mut Ui, n: usize, text: &str, more: impl FnOnce(&mut Ui)) {
+/// The closed form of a list. egui's own one opens a menu that stays as small as it was at
+/// first, which is one row high when the list still has to be fetched.
+fn drop_down(ui: &mut Ui, name: &str, shown: &str) -> egui::Response {
+    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    let r = ui.add(egui::Button::new(shown).right_text("  ").truncate().min_size(size));
+    let c = r.rect.right_center() - egui::vec2(18.0, 0.0);
+    let corners = [(-5.0, -3.0), (5.0, -3.0), (0.0, 3.5)].map(|(x, y)| c + egui::vec2(x, y));
+    let ink = ui.style().interact(&r).fg_stroke.color;
+    ui.painter().add(egui::Shape::convex_polygon(corners.to_vec(), ink, Stroke::NONE));
+    r.ctx.accesskit_node_builder(r.id, |n| {
+        n.set_role(egui::accesskit::Role::ComboBox);
+        n.set_label(name);
+        n.set_value(shown);
+    });
+    r
+}
+
+pub(super) fn step(ui: &mut Ui, n: usize, text: &str, more: impl FnOnce(&mut Ui)) {
     ui.horizontal_top(|ui| {
         let p = theme::colors(ui);
         let (spot, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), Sense::hover());
@@ -690,7 +808,7 @@ fn step(ui: &mut Ui, n: usize, text: &str, more: impl FnOnce(&mut Ui)) {
 }
 
 /// A wide choice with a name and a line about it.
-fn row(ui: &mut Ui, name: &str, about: &str, tag: &str, chosen: bool) -> bool {
+pub(super) fn row(ui: &mut Ui, name: &str, about: &str, tag: &str, chosen: bool) -> bool {
     let p = theme::colors(ui);
     let builder = UiBuilder::new().id_salt(name).sense(Sense::click());
     let r = ui.scope_builder(builder, |ui| {

@@ -3,12 +3,14 @@
 
 use crate::ai::Ai;
 use crate::lang::Lang;
+use crate::online;
 use crate::reader::{self, Reading};
 use crate::store::{Flag, Message, Project, Status, broken};
 use crate::translate::{self, Batch, Item};
 use crate::words::{Phrasebook, Span};
 use std::ops::Range;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
 /// Questions sent to an AI at the same time.
 pub const AT_A_TIME: usize = 3;
@@ -64,6 +66,7 @@ pub fn answer_flag(project: &Project, asked: &Flag, source: &str, ai: &Ai, langu
 
 /// Puts a flag's suggestion into its file on disk.
 pub fn accept(project: &Project, flag: &Flag) -> Result<(), String> {
+    let project = &online::settled(project, &AtomicBool::new(false))?;
     let source = project.read(&flag.file)?;
     let (place, after) = flag.locate(&source).zip(project.with_proposal(flag, &source)).ok_or("lost")?;
     let code = after[place.start..after.len() - (source.len() - place.end)].to_string();

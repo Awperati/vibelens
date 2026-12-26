@@ -6,7 +6,7 @@ name = "vibelens"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
-description = "Reads your game's code back to you in plain words, in your own language, with flags your AI can act on."
+description = "Reads your code back to you in plain words, in your own language, with flags your AI can act on."
 license = "CC-BY-4.0"
 readme = "README.md"
 exclude = ["/.github", "/docs", "/android", "/packaging"]
@@ -15,6 +15,7 @@ default-run = "vibelens"
 [dependencies]
 dirs = "7"
 eframe = "0.38"
+flate2 = "1"
 getrandom = "0.4"
 ignore = "0.4"
 qrcode = { version = "0.15", default-features = false }
@@ -23,6 +24,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.11"
 sys-locale = "0.3"
+tar = { version = "0.4", default-features = false }
 tempfile = "3"
 tree-sitter = "0.27"
 tree-sitter-c-sharp = "0.25"

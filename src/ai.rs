@@ -286,11 +286,14 @@ impl Ai {
             .find_map(|s| usable.iter().rev().find(|m| m.contains(s)))
             .or(usable.first())
             .map(|m| m.to_string())
-            .ok_or_else(|| "This service lists no models. Type a model name.".to_string())
+            .ok_or_else(|| "This service lists no models".to_string())
     }
 
-    /// The models this service offers.
+    /// The models this AI offers.
     pub fn models(&self) -> Result<Vec<String>, String> {
+        if self.way == Way::Program {
+            return self.program_models();
+        }
         let base = self.address.trim().trim_end_matches('/');
         let json = self.send(&format!("{base}/models"), None)?;
         let list = json["data"].as_array().ok_or_else(|| format!("{base} did not list its models"))?;
@@ -301,6 +304,21 @@ impl Ai {
             .collect();
         out.sort();
         Ok(out)
+    }
+
+    fn program_models(&self) -> Result<Vec<String>, String> {
+        let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect();
+        let ask = |program: &str, args: &[&str]| {
+            run(program, &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "", &[])
+        };
+        match self.kind {
+            // These two print no list. The names stand for the newest model of each size.
+            Kind::Claude => Ok(names(&["haiku", "sonnet", "opus", "fable"])),
+            Kind::Gemini => Ok(names(&["flash-lite", "flash", "pro"])),
+            Kind::OpenCode => Ok(opencode_models(&ask("opencode", &["models", "--standalone"])?)),
+            Kind::ChatGpt => codex_models(&ask("codex", &["debug", "models"])?),
+            _ => Err("This program lists no models".into()),
+        }
     }
 
     fn send(&self, url: &str, body: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
@@ -372,7 +390,19 @@ pub fn pull(model: &str) -> Result<(), String> {
     }
 }
 
-fn first_line(t: &str) -> String {
+/// One `provider/model` on each line.
+fn opencode_models(printed: &str) -> Vec<String> {
+    printed.lines().map(plain_text).filter(|l| l.contains('/') && !l.contains(' ')).collect()
+}
+
+fn codex_models(printed: &str) -> Result<Vec<String>, String> {
+    let json: serde_json::Value = serde_json::from_str(printed.trim()).unwrap_or_default();
+    let list = json["models"].as_array().ok_or("codex did not list its models")?;
+    let shown = list.iter().filter(|m| m["visibility"] == "list");
+    Ok(shown.filter_map(|m| m["slug"].as_str()).map(str::to_string).collect())
+}
+
+pub(crate) fn first_line(t: &str) -> String {
     let line = t.lines().map(plain_text).find(|l| !l.is_empty()).unwrap_or_default();
     line.chars().take(300).collect()
 }
@@ -496,6 +526,16 @@ mod tests {
         assert!(command("ls /no/such/place").ask("x").unwrap_err().contains("/no/such/place"));
         assert_eq!(first_line("\u{1b}[0m\n> build\n"), "> build");
         assert!(command("true").ask("x").unwrap_err().contains("without an answer"));
+    }
+
+    #[test]
+    fn programs_list_their_models() {
+        let printed = "\u{1b}[0mopencode/big-pickle\nopenrouter/~z-ai/glm-latest:tee\n\nSome other message\n";
+        assert_eq!(opencode_models(printed), ["opencode/big-pickle", "openrouter/~z-ai/glm-latest:tee"]);
+        let printed = r#"{"models":[{"slug":"a","visibility":"list"},{"slug":"b","visibility":"hide"}]}"#;
+        assert_eq!(codex_models(printed).unwrap(), ["a"]);
+        assert!(codex_models("oops").is_err());
+        assert!(Ai::new(Kind::Claude, Way::Program).models().unwrap().contains(&"haiku".to_string()));
     }
 
     #[test]

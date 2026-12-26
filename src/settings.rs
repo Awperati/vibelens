@@ -52,6 +52,12 @@ pub struct Prefs {
     pub dark: Option<bool>,
     #[serde(default)]
     pub folder: Option<PathBuf>,
+    /// A GitHub key, only if one was typed here.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub github: String,
+    /// Show files as they are on disk instead of by topic with plain names.
+    #[serde(default)]
+    pub real_names: bool,
 }
 
 impl Default for Prefs {
@@ -59,7 +65,7 @@ impl Default for Prefs {
         let system = sys_locale::get_locale().unwrap_or_default().to_lowercase();
         let code = system.split(['-', '_']).next().unwrap_or("en").to_string();
         let language = if crate::words::built_in().contains_key(&code) { code } else { "en".into() };
-        Self { language, ai: None, asked: false, dark: None, folder: None }
+        Self { language, ai: None, asked: false, dark: None, folder: None, github: String::new(), real_names: false }
     }
 }
 

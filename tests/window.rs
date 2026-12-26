@@ -18,11 +18,13 @@ fn pretend_ai() -> String {
         for mut stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut length = 0;
+            let mut wants_models = false;
             loop {
                 let mut line = String::new();
                 if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
                     break;
                 }
+                wants_models |= line.starts_with("GET /v1/models");
                 if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
                     length = n.trim().parse().unwrap();
                 }
@@ -36,13 +38,25 @@ fn pretend_ai() -> String {
                 let part = question.split("<part>\n").nth(1).and_then(|x| x.split("\n</part>").next()).unwrap_or("");
                 let code = part.replace("lives -= 1", "lives -= 2");
                 serde_json::json!({ "reply": "Hits now cost two lives.", "code": code }).to_string()
+            } else if question.contains("Sort everything into") {
+                let topic = |n: &str, p: &str| serde_json::json!({ "name": n, "say": "What it does.", "paths": [p] });
+                format!("{}\n{}", topic("The hero", "player"), topic("Treasure", "coin"))
+            } else if question.contains("Give each one a short name") {
+                let files = question.lines().filter_map(|l| l.split_once(": ").filter(|(_, f)| f.ends_with(".gd")));
+                files.map(|(i, f)| format!("{{\"id\":{i},\"name\":\"About the {}\"}}\n", &f[..f.len() - 3])).collect()
             } else {
                 let ids =
                     question.lines().filter_map(|l| l.strip_prefix("- id ")?.split(':').next()?.parse::<u32>().ok());
                 ids.map(|i| format!("{{\"id\":{i},\"title\":\"Part {i}\",\"say\":\"Plain words for part {i}.\"}}\n"))
                     .collect()
             };
-            let reply = serde_json::json!({ "choices": [{ "message": { "content": answer } }] }).to_string();
+            let reply = if wants_models {
+                let mut all: Vec<_> = (1..=40).map(|i| serde_json::json!({ "id": format!("model-{i:02}") })).collect();
+                all.push(serde_json::json!({ "id": "pretend" }));
+                serde_json::json!({ "data": all }).to_string()
+            } else {
+                serde_json::json!({ "choices": [{ "message": { "content": answer } }] }).to_string()
+            };
             let _ = write!(
                 stream,
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
@@ -88,6 +102,8 @@ fn from_first_launch_to_an_accepted_change() {
     let game = home.path().join("game");
     std::fs::create_dir(&game).unwrap();
     std::fs::write(game.join("player.gd"), include_str!("../examples/coin-catcher/player.gd")).unwrap();
+    std::fs::write(game.join("coin.gd"), "var hero = preload(\"res://player.gd\")\n").unwrap();
+    std::fs::write(game.join("start.gd"), "var a = preload(\"res://coin.gd\")\n").unwrap();
     // SAFETY: this is the only test in this program and no other thread has started yet.
     unsafe { std::env::set_var("VIBELENS_CONFIG", home.path().join("config")) };
     vibelens::settings::change(|s| s.prefs_mut().language = "en".into()).unwrap();
@@ -115,18 +131,44 @@ fn from_first_launch_to_an_accepted_change() {
     h.run_steps(2);
     h.event(egui::Event::Text(address));
     h.run_steps(2);
-    h.get_all_by_role(Role::TextInput).last().unwrap().focus();
-    h.run_steps(2);
-    h.event(egui::Event::Text("pretend".into()));
-    h.run_steps(2);
     picture(&mut h, "3-address");
+    // The model comes from a list. Typing only makes a long list shorter.
+    h.get_all_by_role(Role::ComboBox).last().unwrap().click();
+    see(&mut h, "model-01");
+    let tall = h.get_by_label("model-08").rect();
+    assert!(h.get_by_role(Role::ScrollBar).rect().bottom() > tall.bottom(), "the list is too short to be useful");
+    picture(&mut h, "3-models");
+    h.event(egui::Event::Text("PRET".into()));
+    until(&mut h, "a shorter list", |h| h.query_by_label("model-01").is_none());
+    picture(&mut h, "3-models-found");
+    click(&mut h, "pretend");
+    until(&mut h, "the list closed", |h| h.query_by_label("Search the list").is_none());
+    picture(&mut h, "3-model-chosen");
     click(&mut h, "Use this AI");
+    // Choosing an AI leads straight into the app. An account is only offered to who asks for one.
+    // The project opens as a map: topics from the AI, plain names, and what is connected.
+    see(&mut h, "About the player");
+    see(&mut h, "Treasure");
+    see(&mut h, "Everything else");
+    picture(&mut h, "4-map");
+    // The list on the left has the same names, so the last one is on the map.
+    h.get_all_by_label("About the coin (coin.gd)").last().unwrap().click();
+    see(&mut h, "Used by");
+    picture(&mut h, "4-map-file");
+    click(&mut h, "Plain names");
+    until(&mut h, "the real names", |h| h.query_all_by_label("coin.gd").next().is_some());
+    picture(&mut h, "4-real-names");
+    click(&mut h, "Plain names");
+    see(&mut h, "Treasure");
+    assert!(h.query_by_label("Go on without an account").is_none());
+    click(&mut h, "Sign in");
     see(&mut h, "Go on without an account");
     picture(&mut h, "4-account");
     click(&mut h, "Go on without an account");
 
     // Opening a file is all it takes to have it translated.
-    click(&mut h, "player.gd");
+    h.get_all_by_label("About the player (player.gd)").next().unwrap().click();
+    h.run_steps(3);
     picture(&mut h, "5-simple");
     see(&mut h, "Translated by");
     see(&mut h, "Plain words for part 0.");
@@ -163,6 +205,12 @@ fn from_first_launch_to_an_accepted_change() {
     let done = project.flags().unwrap().into_iter().find(|f| f.id == flag.id).unwrap();
     assert_eq!(done.status, vibelens::store::Status::Done);
     assert_eq!(project.read("player.gd").unwrap(), source.replace("lives -= 1", "lives -= 2"));
+
+    // Another project is one press on this one's name away.
+    click(&mut h, "game");
+    see(&mut h, "Search GitHub");
+    picture(&mut h, "9-other-project");
+    click(&mut h, "‹ Back");
 
     click(&mut h, "Side by side");
     picture(&mut h, "9-both");

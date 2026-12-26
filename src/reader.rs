@@ -96,14 +96,17 @@ impl Reading {
 
 pub fn read(source: &str, lang: Lang) -> Reading {
     let mut parser = Parser::new();
-    if parser.set_language(&lang.grammar()).is_err() {
+    let scripts = if lang == Lang::Html { script_ranges(source) } else { vec![] };
+    // A page without scripts is all layout, so that is what there is to explain.
+    let layout = if lang == Lang::Html && scripts.is_empty() { Some(lang.name()) } else { None };
+    if let (Lang::Other(name), _) | (_, Some(name)) = (lang, layout) {
+        return counted(crate::outline::read(source, name));
+    }
+    if lang.grammar().is_none_or(|g| parser.set_language(&g).is_err()) {
         return Reading::default();
     }
-    if lang == Lang::Html {
-        let scripts = script_ranges(source);
-        if scripts.is_empty() || parser.set_included_ranges(&scripts).is_err() {
-            return Reading::default();
-        }
+    if lang == Lang::Html && parser.set_included_ranges(&scripts).is_err() {
+        return Reading::default();
     }
     let Some(tree) = parser.parse(source, None) else {
         return Reading::default();
@@ -126,6 +129,10 @@ pub fn read(source: &str, lang: Lang) -> Reading {
             },
         );
     }
+    counted(segments)
+}
+
+fn counted(segments: Vec<Segment>) -> Reading {
     let mut reading = Reading { segments, total: 0, unknown: 0 };
     let (total, unknown) = {
         let flat = reading.flat();
@@ -2343,7 +2350,7 @@ fn capped(mut items: Vec<Arg>) -> Arg {
     Arg::List(items)
 }
 
-fn comment_words(t: &str) -> String {
+pub(crate) fn comment_words(t: &str) -> String {
     let lines = t.lines().map(|l| {
         let l = l.trim();
         let l = l.trim_start_matches(['/', '#', '*', '!']);
@@ -2368,7 +2375,7 @@ fn comment_words(t: &str) -> String {
 /// How many places in a file do not follow the rules of its programming language.
 pub fn faults(source: &str, lang: Lang) -> usize {
     let mut parser = Parser::new();
-    if lang == Lang::Html || parser.set_language(&lang.grammar()).is_err() {
+    if lang == Lang::Html || lang.grammar().is_none_or(|g| parser.set_language(&g).is_err()) {
         return 0;
     }
     let Some(tree) = parser.parse(source, None) else { return 0 };
@@ -2397,12 +2404,18 @@ pub enum Token {
 pub fn tokens(source: &str, lang: Option<Lang>) -> Vec<(Range<usize>, Token)> {
     let mut parser = Parser::new();
     let Some(lang) = lang else { return vec![] };
-    if parser.set_language(&lang.grammar()).is_err() {
+    if let Lang::Other(name) = lang {
+        return crate::outline::tokens(source, name);
+    }
+    if lang.grammar().is_none_or(|g| parser.set_language(&g).is_err()) {
         return vec![];
     }
     if lang == Lang::Html {
         let scripts = script_ranges(source);
-        if scripts.is_empty() || parser.set_included_ranges(&scripts).is_err() {
+        if scripts.is_empty() {
+            return crate::outline::tokens(source, lang.name());
+        }
+        if parser.set_included_ranges(&scripts).is_err() {
             return vec![];
         }
     }

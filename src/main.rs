@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use vibelens::{lang::Lang, mcp, phone, reader, settings, setup, store::Project, words};
 
 const HELP: &str = "\
-VibeLens reads your game's code back to you in plain words.
+VibeLens reads your code back to you in plain words.
 
 vibelens [folder]                 open the window
 vibelens read <file> [language]   print a file in simple sentences, without AI

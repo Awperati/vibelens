@@ -61,6 +61,7 @@ pub fn base(raw: &str) -> Option<&'static str> {
 pub fn event(ctx: &Ctx, title: &str, class: Option<&str>) -> Option<Phrase> {
     let short = last_part(title);
     let key = match ctx.lang {
+        Lang::Other(_) => return None,
         Lang::GdScript => match short {
             "_ready" | "_enter_tree" => "ev_start",
             "_init" => "ev_created",

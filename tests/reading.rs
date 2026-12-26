@@ -58,3 +58,76 @@ fn unfinished_code_never_crashes() {
         }
     }
 }
+
+/// Every block with its name, for languages that are only split up by their layout.
+fn blocks(file: &str, source: &str) -> Vec<String> {
+    let r = reader::read(source, Lang::from_path(Path::new(file)).unwrap());
+    r.flat()
+        .iter()
+        .filter_map(|(d, s)| {
+            Some(format!("{}{:?} {} {}-{}", "  ".repeat(*d), s.kind, s.name.as_ref()?, s.start, s.end))
+        })
+        .collect()
+}
+
+const KOTLIN: &str = "package a.b\n\n// Shows the cart.\n@Composable\nfun CartScreen(\n    cart: Cart,\n) {\n    if (cart.isEmpty()) {\n        Text(\"Empty\")\n    } else {\n        cart.items.forEach { item ->\n            Row(item)\n        }\n    }\n}\n\nclass Cart(val items: List<Item>) {\n    fun total(): Int = items.sumOf { it.price }\n}\n";
+const GO: &str = "package main\n\nfunc (s *Server) Start(port int) error {\n\tif port == 0 {\n\t\treturn errNoPort\n\t}\n\treturn s.listen(port)\n}\n\ntype Server struct {\n\tname string\n}\n";
+const JAVA: &str = "import java.util.List;\n\npublic class Main\n{\n    /* Says hello. */\n    public static void main(String[] args)\n    {\n        greet(\"you\");\n    }\n\n    private void greet(String who) {\n        System.out.println(who);\n    }\n}\n";
+const RUBY: &str = "class User < Base\n  def rename(to)\n    return if to.empty?\n    @name = to\n  end\nend\n";
+const CSS: &str = "/* Buttons */\n.send,\n.save {\n  color: red;\n  margin: 0;\n}\n@media (max-width: 600px) {\n  .save {\n    width: 100%;\n  }\n}\n";
+const SHELL: &str = "#!/bin/sh\nset -e\nbackup() {\n  cp a b\n}\nif [ -f a ]; then\n  backup\nfi\n";
+
+#[test]
+fn other_languages_are_split_into_blocks() {
+    assert_eq!(blocks("a.kt", KOTLIN), ["Recipe CartScreen 4-15", "Blueprint Cart 17-19", "  Recipe total 18-18"]);
+    assert_eq!(blocks("a.go", GO), ["Recipe Start 3-8", "Blueprint Server 10-12"]);
+    assert_eq!(blocks("a.java", JAVA), ["Blueprint Main 3-14", "  Recipe main 6-9", "  Recipe greet 11-13"]);
+    assert_eq!(blocks("a.rb", RUBY), ["Blueprint User 1-6", "  Recipe rename 2-5"]);
+    assert_eq!(blocks("a.sh", SHELL), ["Recipe backup 3-5"]);
+    let (text, _) = read("a.css", CSS);
+    assert_eq!(
+        text,
+        "Buttons\nNot in words yet: .save {\nNot in words yet: @media (max-width: 600px) {\n  Not in words yet: .save {\n"
+    );
+    let (text, _) = read("a.html", "<html>\n<body>\n  <p>Zebra</p>\n</body>\n</html>\n");
+    assert!(text.contains("Zebra"), "{text}");
+}
+
+#[test]
+fn both_sides_of_a_choice_are_steps() {
+    let (text, _) = read("a.kt", KOTLIN);
+    assert!(
+        text.contains("  Not in words yet: if (cart.isEmpty()) {\n    Not in words yet: Text(\"Empty\")\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  Not in words yet: } else {\n    Not in words yet: cart.items.forEach { item ->\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn any_layout_keeps_steps_inside_their_block() {
+    fn check(list: &[reader::Segment], from: usize, to: usize, source: &str) {
+        let mut at = from;
+        for s in list {
+            assert!(s.bytes.start >= at && s.bytes.end <= to && s.bytes.start < s.bytes.end, "{s:?}");
+            assert!(source.get(s.bytes.clone()).is_some(), "{s:?}");
+            assert_eq!(s.start, source[..s.bytes.start].matches('\n').count() + 1, "{s:?}");
+            assert_eq!(s.end, source[..s.bytes.end].matches('\n').count() + 1, "{s:?}");
+            check(&s.children, s.bytes.start, s.bytes.end, source);
+            at = s.bytes.end;
+        }
+    }
+    for (file, whole) in
+        [("a.kt", KOTLIN), ("a.go", GO), ("a.java", JAVA), ("a.rb", RUBY), ("a.css", CSS), ("a.sh", SHELL)]
+    {
+        let lang = Lang::from_path(Path::new(file)).unwrap();
+        for text in [whole.to_string(), whole.replace('\n', "\r\n"), whole.replace("a", "é")] {
+            for end in (0..=text.len()).filter(|e| text.is_char_boundary(*e)) {
+                check(&reader::read(&text[..end], lang).segments, 0, end, &text[..end]);
+                reader::tokens(&text[..end], Some(lang));
+            }
+        }
+    }
+}

@@ -9,7 +9,7 @@ This can announce ‘died’
 Remember ‘health’: 100
 Remember ‘coins’: an empty list
 Remember ‘is alive’: yes
-When this first appears in the game
+When this first appears
   Join the group “players”
   Write “Ready!” in the log
   When ‘timeout’ of the ‘timer’ piece happens, do ‘on timer timeout’

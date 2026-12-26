@@ -36,7 +36,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         ["models", kind] => {
             let kind = parse(kind)?;
             let chosen = settings::load()?.prefs().ai.filter(|a| a.kind == kind);
-            let ai = chosen.unwrap_or_else(|| Ai::new(kind, Way::Key));
+            let ai = chosen.unwrap_or_else(|| Ai::easiest(kind));
             say(&ai.models()?.join("\n"));
             Ok(())
         }
@@ -139,7 +139,7 @@ pub fn brief(kind: Kind, language: &str) -> String {
         k => format!("{} ({})", k.name(), k.id()),
     };
     format!(
-        "Help me set up VibeLens, an app that explains my game's code in plain words. \
+        "Help me set up VibeLens, an app that explains my project's code in plain words. \
 I want it to use {goal}. Talk to me in {language}, in plain words, one step at a time. I am not a programmer. \
 Start by running: \"{me}\" setup \
 It shows what is on this computer and the command that finishes the setup. \

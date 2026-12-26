@@ -15,10 +15,19 @@ pub enum Lang {
     Cpp,
     /// A web page. Only the JavaScript inside its `<script>` tags is read.
     Html,
+    /// Any other language, by name. It is split up by its layout, and an AI finds the words.
+    Other(&'static str),
 }
 
 impl Lang {
     pub fn from_path(path: &Path) -> Option<Self> {
+        match path.file_name()?.to_str()? {
+            "Dockerfile" | "Containerfile" => return Some(Lang::Other("Dockerfile")),
+            "Makefile" | "makefile" => return Some(Lang::Other("Makefile")),
+            "CMakeLists.txt" => return Some(Lang::Other("CMake")),
+            "Gemfile" | "Rakefile" => return Some(Lang::Other("Ruby")),
+            _ => {}
+        }
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         Some(match ext.as_str() {
             "gd" => Lang::GdScript,
@@ -31,7 +40,7 @@ impl Lang {
             "rs" => Lang::Rust,
             "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "ino" => Lang::Cpp,
             "html" | "htm" => Lang::Html,
-            _ => return None,
+            other => Lang::Other(other_language(other)?),
         })
     }
 
@@ -46,11 +55,13 @@ impl Lang {
             Lang::Rust => "Rust",
             Lang::Cpp => "C++",
             Lang::Html => "HTML",
+            Lang::Other(name) => name,
         }
     }
 
-    pub fn grammar(self) -> tree_sitter::Language {
-        match self {
+    pub fn grammar(self) -> Option<tree_sitter::Language> {
+        Some(match self {
+            Lang::Other(_) => return None,
             Lang::GdScript => tree_sitter_gdscript::LANGUAGE.into(),
             Lang::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
             Lang::JavaScript | Lang::Html => tree_sitter_javascript::LANGUAGE.into(),
@@ -60,8 +71,52 @@ impl Lang {
             Lang::Lua => tree_sitter_lua::LANGUAGE.into(),
             Lang::Rust => tree_sitter_rust::LANGUAGE.into(),
             Lang::Cpp => tree_sitter_cpp::LANGUAGE.into(),
-        }
+        })
     }
+}
+
+/// Languages without a grammar here, by the ending of their files.
+fn other_language(ending: &str) -> Option<&'static str> {
+    Some(match ending {
+        "kt" | "kts" => "Kotlin",
+        "java" => "Java",
+        "swift" => "Swift",
+        "go" => "Go",
+        "rb" | "rake" => "Ruby",
+        "php" => "PHP",
+        "dart" => "Dart",
+        "sh" | "bash" | "zsh" | "fish" => "Shell",
+        "ps1" | "psm1" => "PowerShell",
+        "bat" | "cmd" => "Batch",
+        "sql" => "SQL",
+        "css" | "scss" | "less" => "CSS",
+        "vue" => "Vue",
+        "svelte" => "Svelte",
+        "astro" => "Astro",
+        "scala" => "Scala",
+        "groovy" | "gradle" => "Groovy",
+        "ex" | "exs" => "Elixir",
+        "erl" => "Erlang",
+        "hs" => "Haskell",
+        "clj" | "cljs" => "Clojure",
+        "r" => "R",
+        "jl" => "Julia",
+        "pl" | "pm" => "Perl",
+        "m" | "mm" => "Objective-C",
+        "vb" => "Visual Basic",
+        "fs" => "F#",
+        "pas" => "Pascal",
+        "asm" | "s" => "Assembly",
+        "zig" => "Zig",
+        "nim" => "Nim",
+        "sol" => "Solidity",
+        "proto" => "Protocol Buffers",
+        "graphql" | "gql" => "GraphQL",
+        "tf" => "Terraform",
+        "cmake" => "CMake",
+        "gdshader" | "shader" | "hlsl" | "glsl" | "wgsl" => "Shader",
+        _ => return None,
+    })
 }
 
 /// Files worth showing even though VibeLens cannot put them into words.
@@ -70,31 +125,6 @@ pub fn is_text(path: &Path) -> bool {
     Lang::from_path(path).is_some()
         || matches!(
             ext.as_str(),
-            "json"
-                | "toml"
-                | "yaml"
-                | "yml"
-                | "md"
-                | "txt"
-                | "css"
-                | "xml"
-                | "ini"
-                | "cfg"
-                | "tscn"
-                | "tres"
-                | "godot"
-                | "gdshader"
-                | "shader"
-                | "hlsl"
-                | "glsl"
-                | "wgsl"
-                | "csv"
-                | "java"
-                | "kt"
-                | "swift"
-                | "go"
-                | "rb"
-                | "php"
-                | "sh"
+            "json" | "toml" | "yaml" | "yml" | "md" | "txt" | "xml" | "ini" | "cfg" | "tscn" | "tres" | "godot" | "csv"
         )
 }

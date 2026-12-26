@@ -1,5 +1,6 @@
 //! The column of flags beside a file, like comments beside a document.
 
+use super::files::After;
 use super::reading::flag_mark;
 use super::{App, News, theme};
 use crate::lang::Lang;
@@ -259,21 +260,26 @@ impl App {
                     News::Changed(asked.id, result)
                 });
             }
-            Act::Accept => {
-                let at = self.at.unwrap_or(usize::MAX);
-                let (Some(p), Some(doc)) = (&self.project, self.docs.get_mut(at)) else { return };
-                let (Some(place), Some(after)) = (f.locate(&doc.text), p.with_proposal(&f, &doc.text)) else { return };
-                let end = after.len() - (doc.text.len() - place.end);
-                let code = after[place.start..end].to_string();
-                let before = std::mem::replace(&mut doc.text, after);
-                if !self.save(at) {
-                    self.docs[at].text = before;
-                    return;
-                }
-                self.edit_flag(f.id, |x| x.finish_with(code));
-            }
+            Act::Accept => self.accept(f),
             Act::Reject | Act::Reopen => self.edit_flag(f.id, Flag::reopen),
             Act::Done => self.edit_flag(f.id, |x| x.status = Status::Done),
         }
+    }
+
+    pub(super) fn accept(&mut self, f: Flag) {
+        if self.is_online() {
+            return self.settle(After::Accept(f.id));
+        }
+        let at = self.at.unwrap_or(usize::MAX);
+        let (Some(p), Some(doc)) = (&self.project, self.docs.get_mut(at)) else { return };
+        let (Some(place), Some(after)) = (f.locate(&doc.text), p.with_proposal(&f, &doc.text)) else { return };
+        let end = after.len() - (doc.text.len() - place.end);
+        let code = after[place.start..end].to_string();
+        let before = std::mem::replace(&mut doc.text, after);
+        if !self.save(at) {
+            self.docs[at].text = before;
+            return;
+        }
+        self.edit_flag(f.id, |x| x.finish_with(code));
     }
 }

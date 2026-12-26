@@ -9,7 +9,7 @@ Everything in the group ‘game’
     ‘is dead’ is always worked out from: ‘health’ is 0 or less
     Remember ‘score’ (a number)
     The choices for ‘mood’: ‘calm’ and ‘angry’
-    When this first appears in the game
+    When this first appears
       Set ‘target’ to ‘transform’ of the object tagged “Player”
       Start this alongside everything else: the result of ‘patrol’ using 2
     Every frame (many times a second)

@@ -13,7 +13,7 @@ use std::path::Path;
 const MODERN: &str = "2026-07-28";
 const LEGACY: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-const HOW_TO: &str = "VibeLens shows a game's code in plain language to someone who does not read code. \
+const HOW_TO: &str = "VibeLens shows a project's code in plain language to someone who does not read code. \
 They mark parts with flags that say what they want. Call list_flags, then get_flag for each one. \
 Prefer propose_change: the person sees the result in plain words and decides. Use reply_to_flag for \
 questions. If you edited files yourself, call finish_flag. Write to them without programming words, \
@@ -26,7 +26,7 @@ pub fn serve(project: &Project, input: impl BufRead, mut output: impl Write) -> 
             continue;
         }
         let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(request) => handle(project, &request),
+            Ok(request) => handle(&project.now(), &request),
             Err(e) => Some(fault(Value::Null, -32700, &format!("Not valid JSON: {e}"), None)),
         };
         if let Some(r) = reply {
@@ -121,7 +121,7 @@ pub fn handle(project: &Project, request: &Value) -> Option<Value> {
 
 fn tools() -> Value {
     let id = json!({ "type": "integer", "description": "The number of the flag" });
-    let file = json!({ "type": "string", "description": "Path inside the project, such as scripts/player.gd" });
+    let file = json!({ "type": "string", "description": "Path inside the project, such as src/main.py" });
     let reads = json!({ "readOnlyHint": true, "openWorldHint": false });
     let writes = json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false });
     let tool = |name: &str, title: &str, about: &str, fields: Value, hints: &Value| {
@@ -153,7 +153,7 @@ fn tools() -> Value {
             json!({
                 "id": id,
                 "code": { "type": "string", "description": "Replaces the whole marked part, with the same indentation" },
-                "summary": { "type": "string", "description": "One to three plain sentences on what will be different in the game" },
+                "summary": { "type": "string", "description": "One to three plain sentences on what will be different when the software is used" },
             }),
             &writes
         ),
@@ -173,11 +173,18 @@ fn tools() -> Value {
             "Mark a flag as done after you changed the files yourself.",
             json!({
                 "id": id,
-                "summary": { "type": "string", "description": "What is different in the game now, in plain words" },
+                "summary": { "type": "string", "description": "What is different in the software now, in plain words" },
             }),
             &writes
         ),
         tool("list_files", "List files", "List the files of the project.", json!({}), &reads),
+        tool(
+            "read_file",
+            "Read a file",
+            "Read the code of one file. Useful when the project is on GitHub and not on this computer.",
+            json!({ "file": file }),
+            &reads
+        ),
         tool(
             "read_in_plain_words",
             "Read a file in plain words",
@@ -239,6 +246,7 @@ fn call(project: &Project, name: &str, args: &Value) -> Option<Result<String, St
             Ok(format!("Flag {id} is done."))
         })(),
         "list_files" => Ok(project.files().join("\n")),
+        "read_file" => text("file").and_then(|f| project.read(&f)),
         "read_in_plain_words" => text("file").and_then(|f| in_words(project, &f)),
         "get_translation_task" => text("file").and_then(|f| task(project, &f)).map(|t| match t {
             Some((code, question)) => format!("Task code: {code}\n\n{question}"),
@@ -405,7 +413,7 @@ mod tests {
         assert_eq!(replies.len(), 3);
         assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(replies[1]["error"]["code"], -32700);
-        assert_eq!(replies[2]["result"]["tools"].as_array().unwrap().len(), 9);
+        assert_eq!(replies[2]["result"]["tools"].as_array().unwrap().len(), 10);
         assert!(replies[2]["result"].get("resultType").is_none());
 
         let modern = |method: &str, version: &str| {

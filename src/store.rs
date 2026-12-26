@@ -3,13 +3,15 @@
 //! The editor and the MCP server are separate programs that share `.vibelens/`, so every
 //! change to it happens under a lock and replaces the file in one step.
 
-use crate::lang;
+use crate::online::{self, Online};
+use crate::{github, lang};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,9 +118,38 @@ pub type WordsFile = BTreeMap<String, BTreeMap<String, Words>>;
 
 pub type Result<T> = std::result::Result<T, String>;
 
+/// Folders full of files that programs made.
+const SKIP: &[&str] = &[
+    "node_modules",
+    "target",
+    "Library",
+    "Temp",
+    "obj",
+    "bin",
+    "dist",
+    "build",
+    "__pycache__",
+    "venv",
+    "Binaries",
+    "Intermediate",
+    "Saved",
+    "DerivedDataCache",
+];
+
+/// Whether a path on GitHub would be shown if the project were on this computer.
+pub(crate) fn is_listed(path: &str) -> bool {
+    let mut parts: Vec<&str> = path.split('/').collect();
+    let name = parts.pop().unwrap_or("");
+    !name.starts_with('.')
+        && !parts.iter().any(|p| p.is_empty() || p.starts_with('.') || SKIP.contains(p))
+        && lang::is_text(Path::new(path))
+}
+
 #[derive(Clone, Debug)]
 pub struct Project {
     pub root: PathBuf,
+    /// Set while the project is only read from GitHub.
+    pub online: Option<Arc<Online>>,
 }
 
 impl Project {
@@ -127,7 +158,18 @@ impl Project {
         if !root.is_dir() {
             return Err(format!("{} is not a folder", root.display()));
         }
-        Ok(Self { root })
+        let online = online::at(&root).map(Arc::new);
+        // Once it was downloaded, that copy is the project.
+        if let Some(local) = online.as_ref().and_then(|o| github::here(&o.repo)) {
+            return Self::open(&local);
+        }
+        Ok(Self { root, online })
+    }
+
+    /// The same project as it is now. Another program may have downloaded or renewed it.
+    pub fn now(&self) -> Self {
+        let again = self.online.as_ref().and_then(|_| Self::open(&self.root).ok());
+        again.unwrap_or_else(|| self.clone())
     }
 
     pub fn name(&self) -> String {
@@ -136,22 +178,11 @@ impl Project {
 
     /// Every readable file, skipping what git ignores and what engines generate.
     pub fn files(&self) -> Vec<String> {
-        const SKIP: &[&str] = &[
-            "node_modules",
-            "target",
-            "Library",
-            "Temp",
-            "obj",
-            "bin",
-            "dist",
-            "build",
-            "__pycache__",
-            "venv",
-            "Binaries",
-            "Intermediate",
-            "Saved",
-            "DerivedDataCache",
-        ];
+        if let Some(o) = &self.online {
+            let mut out: Vec<String> = o.files.keys().cloned().collect();
+            out.sort_by_key(|p| (p.to_lowercase(), p.clone()));
+            return out;
+        }
         let walk = ignore::WalkBuilder::new(&self.root)
             .require_git(false)
             .filter_entry(|e| {
@@ -185,6 +216,12 @@ impl Project {
 
     pub fn read(&self, file: &str) -> Result<String> {
         const LARGEST: u64 = 2_000_000;
+        if let Some(o) = &self.online {
+            if o.files.get(file).is_some_and(|s| *s > LARGEST) {
+                return Err(format!("{file} is larger than 2 MB"));
+            }
+            return o.text(file);
+        }
         let path = self.path(file)?;
         if fs::metadata(&path).map_err(|e| format!("{file}: {e}"))?.len() > LARGEST {
             return Err(format!("{file} is larger than 2 MB"));
@@ -193,10 +230,16 @@ impl Project {
     }
 
     pub fn write(&self, file: &str, text: &str) -> Result<()> {
+        if self.online.is_some() {
+            return Err("this project is still on GitHub".into());
+        }
         fs::write(self.path(file)?, text).map_err(|e| format!("{file}: {e}"))
     }
 
     pub fn modified(&self, file: &str) -> Option<SystemTime> {
+        if self.online.is_some() {
+            return None;
+        }
         fs::metadata(self.path(file).ok()?).ok()?.modified().ok()
     }
 
@@ -210,7 +253,7 @@ impl Project {
         fs::metadata(self.data(name)).ok()?.modified().ok()
     }
 
-    fn load<T: DeserializeOwned + Default>(&self, name: &str) -> Result<T> {
+    pub(crate) fn load<T: DeserializeOwned + Default>(&self, name: &str) -> Result<T> {
         match fs::read_to_string(self.data(name)) {
             Ok(t) => serde_json::from_str(&t).map_err(|e| format!(".vibelens/{name}: {e}")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
@@ -219,7 +262,7 @@ impl Project {
     }
 
     /// Loads, changes and saves one data file while no one else can touch it.
-    fn change<T, R>(&self, name: &str, edit: impl FnOnce(&mut T) -> Result<R>) -> Result<R>
+    pub(crate) fn change<T, R>(&self, name: &str, edit: impl FnOnce(&mut T) -> Result<R>) -> Result<R>
     where
         T: DeserializeOwned + Serialize + Default,
     {

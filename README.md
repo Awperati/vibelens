@@ -3,7 +3,7 @@
   <img alt="VibeLens" src="assets/logo/vibelens-wide.png" width="420">
 </picture>
 
-VibeLens turns your game's code into short, plain sentences in your own language. It is for people who make games with AI and have never learned to read code.
+VibeLens turns your code into short, plain sentences in your own language. It is for people who make apps, websites, games and other software with AI and have never learned to read code.
 
 ![A game file shown as plain sentences](docs/window.png)
 
@@ -21,7 +21,7 @@ Get the newest version from the [release page](https://github.com/Awperati/vibel
 
 Windows may say "Windows protected your PC", because the program is not signed with a paid certificate. Press "More info", then "Run anyway". Android asks whether your browser may install apps.
 
-The first screen asks which AI should explain your code. Then open your game's folder, or try the small example game that comes with it.
+The first screen asks which AI should explain your code. Then open your project's folder, or try the small example game that comes with it.
 
 On a Mac you can [build it yourself](#building).
 
@@ -41,6 +41,28 @@ On a Mac you can [build it yourself](#building).
 Each one has numbered steps on screen. If you would rather not do it yourself, press "Let Claude Code set it up" (or OpenCode, Codex, Gemini CLI). A terminal opens and that AI walks you through it, using `vibelens setup`.
 
 You can also go on without an AI. VibeLens then uses simple built-in sentences, which need no internet.
+
+## Projects on GitHub
+
+The first screen has a search box for GitHub. Type part of a name and pick a project. It opens straight from GitHub, without being downloaded. To get back to that screen, press the project's name at the top left.
+
+- Public projects need no sign-in.
+- Private projects appear if this computer is already signed in to GitHub through the [GitHub CLI](https://cli.github.com) or Git. If not, press "Include my private projects" and follow the three steps.
+- Files are fetched when you open them and kept in memory only. To find what is connected, the map reads all the code once, also in memory. Your flags, the translations and the list of files are kept in VibeLens's settings folder.
+- The project is downloaded only when you save a change or accept one, because the changed file needs a place. This needs [Git](https://git-scm.com/downloads). It goes to `VibeLens/owner/name` in your user folder, in its latest version and without its history. From then on VibeLens uses that copy and does not update it.
+- Changes you accept stay on your computer. VibeLens never uploads anything to GitHub.
+- At most 5,000 files of a project are shown.
+
+## Finding your way around
+
+A project opens as a map. Your AI sorts the files into topics such as "What you see" or "Signing in", and lines show which topics use each other. Drag to move, scroll to zoom. Press a topic to see its files, and a file to see what it uses and what uses it.
+
+The list on the left has the same topics. Files get plain names, with the real name underneath. Untick "Plain names" to see folders and files as they really are.
+
+- Topics and names are guesses from the file names, not from the code inside.
+- Lines come from the code: a file that names another one is connected to it. Links that only happen while the program runs are missed.
+- A topic shows up to 48 files on the map, the most connected first. The list has all of them.
+- Without an AI, the folders are the topics.
 
 ## Flags
 
@@ -67,7 +89,7 @@ The phone and the computer find each other through [iroh](https://www.iroh.compu
 MCP is how AI apps use other programs. VibeLens is an MCP server, so any app that supports MCP can read your flags, suggest changes and write translations. Press "Connect an AI app" to get the right text to copy. For Claude Code it looks like this:
 
 ```bash
-claude mcp add vibelens -- /path/to/vibelens mcp /path/to/your/game
+claude mcp add vibelens -- /path/to/vibelens mcp /path/to/your/project
 ```
 
 Then tell it: "Work on my VibeLens flags."
@@ -77,14 +99,19 @@ Then tell it: "Work on my VibeLens flags."
 | `list_flags`, `get_flag` | Read the flags you sent |
 | `propose_change` | Suggest new code for a flag. You still decide. |
 | `reply_to_flag`, `finish_flag` | Answer, or mark as finished |
-| `list_files`, `read_in_plain_words` | See the project the way you see it |
+| `list_files`, `read_file`, `read_in_plain_words` | See the project the way you see it, also when it is only on GitHub |
 | `get_translation_task`, `save_translation` | Translate a file without using another AI |
 
 ## Languages
 
 Buttons and built-in sentences exist in English, Spanish, Portuguese, French, German, Chinese and Japanese. They were written by an AI and have not been checked by native speakers, so corrections are welcome in [`locales/`](locales). For any other language, type its name and your AI writes the sentences in it.
 
-It reads GDScript (Godot), C# (Unity), C++ (Unreal), JavaScript, TypeScript, Python, Lua, Rust, and scripts inside HTML pages.
+It reads code in two ways:
+
+- **With grammar rules:** JavaScript, TypeScript, Python, C#, C and C++, Rust, Lua, GDScript, and scripts inside HTML pages. These also have built-in sentences, so they work without an AI.
+- **By layout:** Java, Kotlin, Swift, Go, PHP, Ruby, Dart, shell scripts, SQL, CSS, Vue, Svelte and [over 25 more](src/lang.rs). VibeLens splits these into blocks and steps, and your AI writes every sentence. Without an AI you mostly see the code.
+
+Files such as JSON, YAML and Markdown are shown as they are.
 
 ## Accounts
 
@@ -92,9 +119,10 @@ You do not need one. A local account is only a name that keeps your choices apar
 
 ## Good to know
 
+- With "Plain names" ticked, the file names of a project are sent to the AI you chose when you open it.
 - The code of each file you open is sent to the AI you chose. With a local AI it stays on your computer.
 - Translations can be wrong. If a sentence matters, press "Show the code" and ask someone, or ask your AI with a flag.
-- Translations and flags are kept in a `.vibelens` folder inside your game. You can commit it to share them, or delete it.
+- Translations and flags are kept in a `.vibelens` folder inside your project. You can commit it to share them, or delete it.
 - Keys are kept in a settings file in your user folder. On Linux and macOS only you can read it. It is not encrypted.
 
 ## How accurate it is
@@ -106,7 +134,7 @@ In December 2026, Claude Haiku translated four new game scripts of 71 to 86 line
 | Translated by Claude Haiku | 245 | 240 | 5 | 0 |
 | Built-in sentences, without an AI | 241 | 240 | 1 | 0 |
 
-The built-in sentences are exact but stiff: about a third would not mean much to someone who has never coded. This was a small test. A first round had two wrong sentences, which led to better instructions for the AI, and the table shows the same scripts after that. Other AIs, longer files and messier code may do worse.
+The built-in sentences are exact but stiff: about a third would not mean much to someone who has never coded. This was a small test. A first round had two wrong sentences, which led to better instructions for the AI, and the table shows the same scripts after that. Other AIs, longer files and messier code may do worse. The instructions have since been widened from games to all software, and the table has not been measured again.
 
 ## What has been tried
 

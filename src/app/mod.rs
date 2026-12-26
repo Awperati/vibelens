@@ -1,17 +1,21 @@
 //! The window.
 
+mod files;
+mod finder;
 mod flags;
 mod link;
+mod map;
 mod reading;
 mod start;
 mod theme;
 
 use crate::ai::Ai;
+use crate::github::Repo;
 use crate::lang::Lang;
 use crate::phone::{Host, Phone};
 use crate::reader::{self, Reading};
 use crate::settings::{self, Account, Settings};
-use crate::store::{Flag, Project, Status, Words};
+use crate::store::{Flag, Project, Words};
 use crate::translate::{self, Batch, Item};
 use crate::words::{Phrasebook, Span};
 use crate::work::{self, Tongue};
@@ -49,11 +53,20 @@ enum News {
     Words { file: String, language: String, result: Result<(), String> },
     Checked(Ai, Result<(), String>),
     Servers(Vec<(&'static str, String, Vec<String>)>),
-    Models(Vec<String>),
+    Models(Ai, Result<Vec<String>, String>),
+    MyRepos(Option<String>, Result<Vec<Repo>, String>),
+    Repos(String, Result<Vec<Repo>, String>),
+    Brought(Result<PathBuf, String>),
     Pulled(Result<(), String>),
     SignedIn(Result<(Option<Account>, Option<Ai>), String>),
     GitHubCode(crate::account::GitHubCode),
     Files(Vec<String>),
+    Named { root: PathBuf, language: String, topics: bool, result: Result<(), String> },
+    Links(PathBuf, Result<crate::links::Uses, String>),
+    Fetched(PathBuf, String, Result<(), String>),
+    Renewed(PathBuf),
+    Settled(Result<PathBuf, String>),
+    Nothing,
     Folder(Option<PathBuf>),
     Changed(u32, Result<(), String>),
 }
@@ -153,8 +166,14 @@ pub struct App {
     settings_seen: Option<SystemTime>,
     screen: Screen,
     set_up: start::SetUp,
+    finder: finder::Finder,
     project: Option<Project>,
     files: Vec<String>,
+    guide: files::Guide,
+    map: map::Map,
+    /// A file on its way from GitHub.
+    fetching: Option<String>,
+    moving: Option<files::Moving>,
     docs: Vec<Doc>,
     at: Option<usize>,
     view: View,
@@ -196,8 +215,13 @@ impl App {
             screen: if prefs.asked { Screen::Welcome } else { Screen::ChooseAi },
             settings,
             set_up: start::SetUp::default(),
+            finder: finder::Finder::default(),
             project: None,
             files: vec![],
+            guide: files::Guide::default(),
+            map: map::Map::default(),
+            fetching: None,
+            moving: None,
             docs: vec![],
             at: None,
             view: View::Words,
@@ -230,9 +254,16 @@ impl App {
         if Host::is_on() {
             app.host.switch_on();
         }
-        let last = prefs.folder.filter(|_| prefs.asked);
+        let last = prefs.folder.filter(|f| prefs.asked && f.is_dir());
         if let Some(f) = folder.or(last) {
             app.open_folder(&f);
+        }
+        // The project may have changed on GitHub since it was last open.
+        if let Some(root) = app.project.as_ref().filter(|p| p.online.is_some()).map(|p| p.root.clone()) {
+            app.background(ctx, move || match crate::online::refresh(&root) {
+                Ok(true) => News::Renewed(root),
+                _ => News::Nothing,
+            });
         }
         app
     }
@@ -284,6 +315,10 @@ impl App {
     // ------------------------------------------------------------ project and files
 
     fn open_folder(&mut self, folder: &std::path::Path) {
+        if self.docs.iter().any(Doc::is_edited) {
+            self.problem = Some(self.t("ui_unsaved"));
+            return;
+        }
         match Project::open(folder) {
             Ok(p) => {
                 self.files = p.files();
@@ -291,8 +326,10 @@ impl App {
                 self.project = Some(p);
                 self.docs.clear();
                 self.at = None;
+                self.fetching = None;
                 self.typing.clear();
                 self.work = Work::default();
+                self.new_guide();
                 self.flags_seen = None;
                 self.reload_flags();
                 if self.screen == Screen::Welcome {
@@ -314,7 +351,7 @@ impl App {
     }
 
     /// Writes the example game to a folder of its own and opens it.
-    fn open_example(&mut self) {
+    fn open_example(&mut self, ctx: &egui::Context) {
         let Some(home) = settings::folder() else { return };
         let folder = home.join("example").join("coin-catcher");
         let files = [
@@ -331,17 +368,27 @@ impl App {
         match wrote {
             Ok(()) => {
                 self.open_folder(&folder);
-                self.open_file("player.gd");
+                self.open_file(ctx, "player.gd");
             }
             Err(e) => self.problem = Some(e.to_string()),
         }
     }
 
-    pub fn open_file(&mut self, file: &str) {
+    pub fn open_file(&mut self, ctx: &egui::Context, file: &str) {
+        self.fetching = None;
+        self.show_topic_of(file);
         if let Some(i) = self.docs.iter().position(|d| d.file == file) {
             self.at = Some(i);
         } else {
-            let Some(p) = &self.project else { return };
+            let Some(p) = self.project.clone() else { return };
+            if p.online.as_ref().is_some_and(|o| !o.has(file)) {
+                self.fetching = Some(file.to_string());
+                let file = file.to_string();
+                return self.background(ctx, move || {
+                    let result = p.read(&file).map(drop);
+                    News::Fetched(p.root, file, result)
+                });
+            }
             match p.read(file) {
                 Ok(text) => {
                     let doc = Doc::new(file, text, p.modified(file), self.book());
@@ -368,6 +415,13 @@ impl App {
     }
 
     fn save(&mut self, index: usize) -> bool {
+        if self.is_online() {
+            if let Some(d) = self.docs.get(index).filter(|d| d.is_edited()) {
+                let file = d.file.clone();
+                self.settle(files::After::Save(file));
+            }
+            return false;
+        }
         let (Some(p), Some(doc)) = (&self.project, self.docs.get_mut(index)) else { return false };
         if let Err(e) = p.write(&doc.file, &doc.text) {
             self.problem = Some(e);
@@ -464,7 +518,7 @@ impl App {
                         }
                     }
                 }
-                News::Files(f) => self.files = f,
+                News::Files(f) => self.files_are(f),
                 News::Folder(f) => {
                     self.picking_folder = false;
                     if let Some(f) = f {
@@ -478,6 +532,12 @@ impl App {
                     }
                     self.focus_flag = Some(id);
                 }
+                n
+                @ (News::Named { .. } | News::Links(..) | News::Fetched(..) | News::Renewed(_) | News::Settled(_)) => {
+                    self.hear_files(ctx, n)
+                }
+                n @ (News::MyRepos(..) | News::Repos(..) | News::Brought(_)) => self.hear_github(n),
+                News::Nothing => {}
                 other => self.hear_set_up(ctx, other),
             }
         }
@@ -518,7 +578,7 @@ impl App {
                 self.settings = s;
                 let now = self.settings.prefs();
                 if self.screen == Screen::SetUp && now.ai != before.ai {
-                    self.ai_chosen();
+                    self.go_on();
                 }
                 if now.language != before.language || now.ai != before.ai {
                     self.language_changed();
@@ -531,6 +591,22 @@ impl App {
         if p.words_modified(&self.settings.prefs().language) != self.words_seen {
             self.load_words();
         }
+        if let Some(o) = &p.online {
+            // A change taken on the phone brings the project here too.
+            if let Some(folder) = crate::github::here(&o.repo) {
+                self.is_now_at(&folder);
+            }
+            return;
+        }
+        self.compare_disk();
+        if self.looked_for_files.elapsed() > Duration::from_secs(8) {
+            self.looked_for_files = Instant::now();
+            self.background(ctx, move || News::Files(p.files()));
+        }
+    }
+
+    fn compare_disk(&mut self) {
+        let Some(p) = self.project.clone() else { return };
         let book = self.book();
         let mut again = false;
         for d in &mut self.docs {
@@ -556,10 +632,6 @@ impl App {
             self.load_words();
             self.plan();
         }
-        if self.looked_for_files.elapsed() > Duration::from_secs(8) {
-            self.looked_for_files = Instant::now();
-            self.background(ctx, move || News::Files(p.files()));
-        }
     }
 
     fn language_changed(&mut self) {
@@ -568,6 +640,7 @@ impl App {
             d.say(book);
             d.words.clear();
         }
+        self.new_guide();
         self.load_words();
         self.plan();
     }
@@ -591,14 +664,15 @@ impl App {
         }
         let page = egui::Frame::new().fill(theme::colors(ui).back);
         egui::CentralPanel::default_margins().frame(page).show(ui, |ui| {
-            let Some(doc) = self.doc() else {
+            if self.fetching.is_some() || (self.at.is_none() && self.files.is_empty()) {
                 ui.add_space(ui.available_height() * 0.35);
-                ui.vertical_centered(|ui| {
-                    let key = if self.files.is_empty() { "ui_no_files" } else { "ui_pick_file" };
-                    theme::muted(ui, self.t(key));
+                ui.vertical_centered(|ui| match &self.fetching {
+                    Some(_) => drop(ui.spinner()),
+                    None => drop(theme::muted(ui, self.t("ui_no_files"))),
                 });
                 return;
-            };
+            }
+            let Some(doc) = self.doc() else { return self.map_view(ui) };
             let view = if doc.lang.is_none() { View::Code } else { self.view };
             match view {
                 View::Words => self.reading(ui),
@@ -624,7 +698,12 @@ impl App {
                 .on_hover_text(self.t("ui_open_folder"))
                 .clicked()
             {
-                self.pick_folder(ui.ctx());
+                self.screen = Screen::Welcome;
+            }
+            let on_map = self.at.is_none() && self.fetching.is_none();
+            if ui.selectable_label(on_map, self.t("ui_map")).clicked() {
+                self.at = None;
+                self.fetching = None;
             }
             ui.add_space(12.0);
             if self.doc().is_some_and(|d| d.lang.is_some()) {
@@ -678,40 +757,6 @@ impl App {
         }
     }
 
-    fn file_list(&mut self, ui: &mut Ui) {
-        theme::title(ui, self.t("ui_files"), 13.0);
-        let mut open = None;
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            let p = theme::colors(ui);
-            let mut folder = "";
-            for f in &self.files {
-                let (dir, name) = f.rsplit_once('/').unwrap_or(("", f));
-                if dir != folder {
-                    folder = dir;
-                    ui.add_space(6.0);
-                    ui.add(egui::Label::new(RichText::new(dir).small().color(p.muted)).truncate());
-                }
-                let doc = self.docs.iter().find(|d| d.file == *f);
-                let dot = if doc.is_some_and(Doc::is_edited) { " •" } else { "" };
-                let here = self.doc().is_some_and(|d| d.file == *f);
-                let readable = Lang::from_path(f.as_ref()).is_some();
-                let text = RichText::new(format!("{name}{dot}")).color(if readable { p.ink } else { p.muted });
-                ui.horizontal(|ui| {
-                    if ui.add(egui::Button::selectable(here, text).truncate()).clicked() {
-                        open = Some(f.clone());
-                    }
-                    let flags = self.flags.iter().filter(|x| x.file == *f && x.status != Status::Done).count();
-                    if flags > 0 {
-                        ui.label(RichText::new(flags.to_string()).small().color(p.flag));
-                    }
-                });
-            }
-        });
-        if let Some(f) = open {
-            self.open_file(&f);
-        }
-    }
-
     fn editor(&mut self, ui: &mut Ui) {
         let (hint, name) = (self.t("ui_cannot_read"), self.t("ui_code"));
         let Some(doc) = self.at.and_then(|i| self.docs.get_mut(i)) else { return };
@@ -762,6 +807,7 @@ impl App {
 
     fn windows(&mut self, ctx: &egui::Context) {
         self.phone_window(ctx);
+        self.moving_window(ctx);
         if self.connect_open {
             let program = crate::setup::program().display().to_string();
             let folder = self.project.as_ref().map(|p| p.root.display().to_string()).unwrap_or_default();
@@ -899,6 +945,7 @@ impl eframe::App for App {
             _ => self.start_screen(ui),
         }
         self.windows(&ctx);
+        self.learn(&ctx);
     }
 
     fn on_exit(&mut self) {

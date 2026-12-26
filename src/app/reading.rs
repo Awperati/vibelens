@@ -144,7 +144,7 @@ impl App {
                 ui.add(egui::Label::new(RichText::new(&w.say).size(17.0)).wrap());
             }
             None => {
-                theme::title(ui, name, 27.0);
+                theme::title(ui, self.plain_name(&doc.file).unwrap_or(name), 27.0);
             }
         }
         ui.add_space(2.0);

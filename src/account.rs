@@ -40,7 +40,7 @@ fn random() -> Result<String, String> {
     Ok(base64url(&bytes))
 }
 
-fn base64url(bytes: &[u8]) -> String {
+pub(crate) fn base64url(bytes: &[u8]) -> String {
     const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::new();
     for chunk in bytes.chunks(3) {
@@ -52,7 +52,7 @@ fn base64url(bytes: &[u8]) -> String {
     out
 }
 
-fn encode(t: &str) -> String {
+pub(crate) fn encode(t: &str) -> String {
     t.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),

@@ -3,9 +3,14 @@
 pub mod account;
 pub mod ai;
 pub mod app;
+pub mod github;
 mod known;
 pub mod lang;
+pub mod links;
 pub mod mcp;
+pub mod names;
+pub mod online;
+mod outline;
 pub mod phone;
 pub mod reader;
 pub mod settings;
